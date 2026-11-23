@@ -1,0 +1,28 @@
+kind = "web"
+previewPath = "/"
+title = "Paper Trading Dashboard"
+description = "A paper-only trading research dashboard with an append-only ledger, risk controls, strategy scorecards, and account activity. It does not connect to a live broker or move real money."
+version = "1.0.0"
+id = "artifacts/paper-trading-bot"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 19789
+
+[services.development]
+run = "bash artifacts/paper-trading-bot/run.sh"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/paper-trading-bot", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/paper-trading-bot/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "19789"
+BASE_PATH = "/"
