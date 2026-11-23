@@ -12,7 +12,7 @@ paths = [ "/" ]
 localPort = 19789
 
 [services.development]
-run = "bash artifacts/paper-trading-bot/run.sh"
+run = "bash run.sh"
 
 [services.production]
 build = [ "pnpm", "--filter", "@workspace/paper-trading-bot", "run", "build" ]
