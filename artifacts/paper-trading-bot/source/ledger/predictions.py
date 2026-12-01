@@ -86,7 +86,10 @@ def log_prediction(conn, *, event_id, student, platform, market_type, outcome_la
                    max_event_stake_cents=None, reasoning="", now=None):
     _text(event_id=event_id, student=student, platform=platform,
           market_type=market_type, outcome_label=outcome_label)
-    _number(prob, "prob", upper=1)
+    # An insufficient-data pass has no forecast. Do not manufacture a 50% prediction
+    # or pollute Brier scorecards with a placeholder solely to satisfy a JSON field.
+    if prob is not None or action != "pass":
+        _number(prob, "prob", upper=1)
     _number(market_ask, "market_ask", upper=1)
     _number(fee_est, "fee_est")
     _cents(stake_cents, "stake_cents")
@@ -145,7 +148,7 @@ def calibration_stats(conn, student=None):
         if r.get("record_type") != "prediction" or (student is not None and r["student"] != student):
             continue
         resolved = resolutions.get((r["event_id"], r["platform"]))
-        if resolved is None:
+        if resolved is None or r["prob"] is None:
             continue
         y = int(r["outcome_label"] == resolved["winning_outcome"])
         squared.append((r["prob"] - y) ** 2)

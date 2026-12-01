@@ -1,4 +1,4 @@
-"""Entry points (2026-11-16).   python3 service.py init | runner | dashboard | check | demo | backtest FILE | backtest-demo | audit | expansion [FIRM] | cost-stress FILE INST [trend|pullback] | holdout FILE INST NAME | spend [plan|cost] | prompts [list|register|promote] | eval-sim FILE INST | lucid-account NAME SIZE INST=N CHECKED_ON | ntfy-test | official-calendar
+"""Entry points (2026-11-16).   python3 service.py init | runner | dashboard | check | demo | backtest FILE | backtest-demo | audit | expansion [FIRM] | cost-stress FILE INST [trend|pullback] | holdout FILE INST NAME | spend [plan|cost] | prompts [list|register|promote] | eval-sim FILE INST | lucid-account NAME SIZE INST=N CHECKED_ON | ntfy-test | official-calendar | pred-report
 Config comes from environment variables (put secrets in the host's secrets manager, never in files):
   LEDGER_DB (default ./ledger.db)  NOTES_DIR (default ./research_notes)  HEARTBEAT (default ./heartbeat.json)
   BARS_CSV (csv: instrument,ts,o,h,l,c)  RUN_INTERVAL seconds (default 60)  DASH_TOKEN  DASH_SECRET  DASH_TOTP_SECRET (two-step login; make one with: totp-new)  PORT
@@ -45,7 +45,10 @@ def build_runner(conn, bars_by_inst, interval_note=""):
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
-    if cmd == "init":
+    if cmd == "pred-report":
+        import pred_report
+        print("\n".join(pred_report.report(DB)))
+    elif cmd == "init":
         conn = sp.init_db(DB)
         if not conn.execute("SELECT 1 FROM accounts").fetchone():
             print("created paper account id", sp.create_paper_account(conn))
