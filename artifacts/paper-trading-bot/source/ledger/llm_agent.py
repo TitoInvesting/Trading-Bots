@@ -11,14 +11,18 @@ COSTS: hard caps, checked BEFORE each call using a worst-case cost. DEFAULTS ARE
 Spend is recorded in log_events (actor 'llm-review', kind 'note', detail.cost_cents) so the day's total survives restarts.
 
 Notes shown to the model are text from files and are treated as untrusted data in the prompt.
-The key comes from ANTHROPIC_API_KEY in the host's secrets, never from a file.
+Keys come from the host's secrets, never from a file. Anthropic remains the default.
+Gemini is opt-in; the requested model identifiers and prices are configuration, not
+verified service availability. Free-tier estimates do not guarantee provider billing.
 """
 import json
 import math
 import os
 import re
+import urllib.request
 from datetime import datetime, timezone
 
+import alerts
 import bot_paths
 
 ACTOR = "llm-review"
@@ -46,12 +50,125 @@ class AnthropicClient:
         return r.content[0].text, r.usage.input_tokens, r.usage.output_tokens
 
 
+class GeminiClient:
+    """Standard-library REST adapter. Model availability and prices must be owner-verified."""
+    provider = "gemini"
+
+    def __init__(self, model="gemini-4-hydrogen", api_key=None, api_key_env="GEMINI_FREE_API_KEY",
+                 tier="hydrogen-free", prices=None, opener=None):
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", model):
+            raise ValueError("invalid Gemini model identifier")
+        self.model, self.tier = model, tier
+        self._key = api_key
+        self._key_env = api_key_env
+        self._opener = opener or urllib.request.urlopen
+        defaults = (dict(price_in_cents_per_mtok=300, price_out_cents_per_mtok=1500)
+                    if model == "gemini-4-neon" else
+                    dict(price_in_cents_per_mtok=0, price_out_cents_per_mtok=0))
+        self.prices = {**defaults, **(prices or {})}
+
+    def complete(self, prompt, max_tokens):
+        key = self._key or os.environ.get(self._key_env)
+        if not key:
+            raise RuntimeError("Gemini API key is not configured")
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
+            raise ValueError("max_tokens must be a positive integer")
+        payload = dict(contents=[dict(role="user", parts=[dict(text=prompt)])],
+                       generationConfig=dict(maxOutputTokens=max_tokens))
+        req = urllib.request.Request(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": key}, method="POST")
+        try:
+            with self._opener(req, timeout=30) as response:
+                result = json.load(response)
+            text = result["candidates"][0]["content"]["parts"][0]["text"]
+            usage = result["usageMetadata"]
+            tin, tout = usage["promptTokenCount"], usage["candidatesTokenCount"]
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("missing model text")
+            if any(isinstance(n, bool) or not isinstance(n, int) or n < 0 for n in (tin, tout)):
+                raise ValueError("invalid token counts")
+        except Exception:
+            # Never propagate provider bodies, headers or key-bearing transport diagnostics.
+            raise RuntimeError("Gemini request failed or returned an unusable response") from None
+        return text, tin, tout
+
+
+class TieredGeminiClient:
+    """Opt-in paid review with free fallback. Spend is read from the durable review log."""
+    provider = "gemini-tiered"
+
+    def __init__(self, conn, *, paid_client=None, free_clients=None, monthly_paid_cap_cents=900, notify=None):
+        if (isinstance(monthly_paid_cap_cents, bool) or not isinstance(monthly_paid_cap_cents, int)
+                or monthly_paid_cap_cents < 0):
+            raise ValueError("monthly_paid_cap_cents must be a non-negative integer")
+        self.conn, self.paid_client = conn, paid_client
+        self.free_clients = list(free_clients) if free_clients is not None else [
+            GeminiClient(),
+            GeminiClient(model="gemini-3.8-flash", tier="flash-free"),
+            GeminiClient(model="gemini-3.5-flash-lite", tier="flash-lite-free"),
+        ]
+        self.monthly_paid_cap_cents, self.notify = monthly_paid_cap_cents, notify
+        self.last_model = self.last_tier = None
+        # Worst provider prices preserve the outer bot's pre-call decision/day caps.
+        clients = self.free_clients + ([paid_client] if paid_client else [])
+        self.prices = {key: max([getattr(c, "prices", {}).get(key, 0) for c in clients] or [0])
+                       for key in ("price_in_cents_per_mtok", "price_out_cents_per_mtok")}
+
+    def _paid_spend(self):
+        now = datetime.now(timezone.utc)
+        start = now.strftime("%Y-%m-01")
+        end = (now.replace(year=now.year + 1, month=1, day=1) if now.month == 12
+               else now.replace(month=now.month + 1, day=1)).strftime("%Y-%m-%d")
+        total = 0.0
+        for (detail,) in self.conn.execute(
+                "SELECT detail FROM log_events WHERE actor=? AND kind='note' AND ts>=? AND ts<?",
+                (ACTOR, start, end)):
+            data = json.loads(detail or "{}")
+            if data.get("tier") == "neon-paid":
+                cost = float(data["cost_cents"])
+                if not math.isfinite(cost) or cost < 0:
+                    raise ValueError("invalid paid-spend record")
+                total += cost
+        return total
+
+    def _fallback_alert(self):
+        alerts.raise_alert(self.conn, source=ACTOR, severity="attention",
+                           title="Paid Gemini unavailable or budget reached; using free fallback",
+                           dedupe_key="gemini-paid-fallback", quiet_hours=24, notify=self.notify)
+
+    def _complete_with(self, client, prompt, max_tokens):
+        result = client.complete(prompt, max_tokens)
+        self.last_model, self.last_tier = client.model, client.tier
+        self.prices = dict(client.prices)
+        return result
+
+    def complete(self, prompt, max_tokens, complexity="routine"):
+        self.last_model = self.last_tier = None
+        if complexity == "complex" and self.paid_client is not None:
+            try:
+                spend = self._paid_spend()
+                reserve = _cost(self.paid_client.prices, len(prompt) / 3, max_tokens)
+                if spend < self.monthly_paid_cap_cents and spend + reserve <= self.monthly_paid_cap_cents:
+                    return self._complete_with(self.paid_client, prompt, max_tokens)
+            except Exception:
+                pass
+            self._fallback_alert()
+        for client in self.free_clients:
+            try:
+                return self._complete_with(client, prompt, max_tokens)
+            except Exception:
+                continue
+        raise RuntimeError("All Gemini review clients failed; entry must be skipped")
+
+
 # ---- choosing a provider --------------------------------------------------------------------------
 # To add another AI service: write a class with complete(prompt, max_tokens) -> (text, tokens_in, tokens_out), a `provider`
 # name and its own `prices`, read its key from its own environment variable (never in code), then register_provider().
 # Anything that goes wrong in a call already means "entry skipped", never "entry approved".
 
-PROVIDERS = {"anthropic": AnthropicClient}
+PROVIDERS = {"anthropic": AnthropicClient, "gemini": GeminiClient, "gemini-tiered": TieredGeminiClient}
 
 
 def register_provider(name, factory):
@@ -112,6 +229,7 @@ class LLMReviewBot:
     def __init__(self, inner, client=None, data_root=None, **caps):
         self.inner, self.client, self.data_root = inner, client, data_root
         self.cfg = {**DEFAULTS, **getattr(client, "prices", {}), **caps}
+        self._price_overrides = {k: v for k, v in caps.items() if k.startswith("price_")}
         self.name = f"llm-{inner.name}"
         self.instrument = inner.instrument
 
@@ -162,11 +280,15 @@ class LLMReviewBot:
         except Exception as e:
             self._log(conn, ts, account_id, "error", f"model call failed: {type(e).__name__}", {})
             return skip("model call failed; entry skipped")
-        cost = _cost(self.cfg, tin, tout)
+        cost = _cost({**self.cfg, **getattr(self.client, "prices", {}), **self._price_overrides}, tin, tout)
         self._log(conn, ts, account_id, "note", "model call", dict(cost_cents=cost, tokens_in=tin, tokens_out=tout,
                                                                     order_uid=p["order_uid"],
                                                                     prompt_version=prod[0] if prod else "built-in",
-                                                                    provider=getattr(self.client, "provider", "unknown")))
+                                                                    provider=getattr(self.client, "provider", "unknown"),
+                                                                    model=getattr(self.client, "last_model", getattr(self.client, "model", None)),
+                                                                    tier=getattr(self.client, "last_tier", getattr(self.client, "tier", None))))
+        if getattr(self.client, "last_tier", None):
+            p["proposed_by"] = f"{self.name}-{self.client.last_tier}"
         if self.data_root:
             bot_paths.record_thought(self.data_root, self.name, text, order_uid=p["order_uid"], prompt=prompt)
         r = parse_review(text)

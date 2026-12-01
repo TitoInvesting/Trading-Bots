@@ -99,3 +99,86 @@ class TrendBot:
                     side=side, quantity=qty, entry_price=cur["c"], stop_price=round(stop, 2), leverage=None,
                     margin_per_unit_cents=spec["margin_cents"], risk_cents=int(round(qty * per_contract)),
                     reasoning=f"entry: close broke {self.channel}-bar channel; stop {self.atr_mult} ATR.{tag}")
+
+
+def _ema(values, period):
+    """Causal EMA, seeded from the first available close."""
+    value = values[0]
+    alpha = 2 / (period + 1)
+    for close in values[1:]:
+        value += alpha * (close - value)
+    return value
+
+
+class PullbackBot(TrendBot):
+    """Baseline EMA pullback proposal generator, not evidence of an edge."""
+
+    def __init__(self, name, instrument, fast_ema=10, slow_ema=40, atr_n=14,
+                 entry_atr_mult=1.0, stop_atr_mult=1.0, long_only=False):
+        if any(isinstance(n, bool) or not isinstance(n, int) or n < 1
+               for n in (fast_ema, slow_ema, atr_n)) or fast_ema >= slow_ema:
+            raise ValueError("EMA/ATR periods must be positive integers with fast_ema < slow_ema")
+        if any(not math.isfinite(v) or v <= 0 for v in (entry_atr_mult, stop_atr_mult)):
+            raise ValueError("ATR multipliers must be positive and finite")
+        self.name, self.instrument = name, instrument
+        self.fast_ema, self.slow_ema, self.atr_n = fast_ema, slow_ema, atr_n
+        self.entry_atr_mult, self.stop_atr_mult, self.long_only = entry_atr_mult, stop_atr_mult, long_only
+
+    def propose(self, conn, account_id, feed, notes_dir=None):
+        hist = feed.history(self.instrument)
+        if len(hist) < max(self.slow_ema, self.atr_n) + 2:
+            return None
+        cur = hist[-1]
+        closes = [bar["c"] for bar in hist]
+        fast, slow = _ema(closes, self.fast_ema), _ema(closes, self.slow_ema)
+        atr = _atr(hist, self.atr_n)
+        net, _ = pb.position_state(conn, account_id, self.instrument)
+        action = side = None
+        if net > 0 and cur["c"] > fast:
+            action, side = "exit", "sell"
+        elif net < 0 and cur["c"] < fast:
+            action, side = "exit", "buy"
+        elif net == 0 and fast > slow and cur["c"] < fast - self.entry_atr_mult * atr:
+            action, side = "enter", "buy"
+        elif net == 0 and fast < slow and cur["c"] > fast + self.entry_atr_mult * atr and not self.long_only:
+            action, side = "enter", "sell"
+        if action is None:
+            return None
+        uid = f"{self.name}-{account_id}-{self.instrument}-{cur['ts']}-{action}"
+        qty = abs(net)
+        spec = ins.spec(self.instrument)
+        if action == "enter":
+            stop_dist = self.stop_atr_mult * atr
+            per_contract = stop_dist * spec["point_value"] * 100 + 2 * spec["fee_cents"]
+            if stop_dist <= 0 or per_contract <= 0:
+                conn.execute("INSERT INTO log_events (ts, account_id, actor, kind, reasoning) VALUES (?,?,?,?,?)",
+                             (cur["ts"], account_id, self.name, "no_trade",
+                              "signal skipped: zero volatility (ATR is 0); no valid stop can be set"))
+                conn.commit()
+                return None
+            risk_pct, cap, bal = self._limits(conn, account_id)
+            qty = min(math.floor(bal * risk_pct / 100 * 0.9 / per_contract), cap)
+            if qty < 1:
+                conn.execute("INSERT INTO log_events (ts, account_id, actor, kind, reasoning, detail) VALUES (?,?,?,?,?,?)",
+                             (cur["ts"], account_id, self.name, "no_trade",
+                              "signal skipped: one contract risks more than the per-trade limit",
+                              json.dumps(dict(stop_distance=round(stop_dist, 2),
+                                              per_contract_risk_cents=int(per_contract),
+                                              risk_budget_cents=int(bal * risk_pct / 100)))))
+                conn.commit()
+                return None
+            stop = cur["c"] - stop_dist if side == "buy" else cur["c"] + stop_dist
+        note_ids = []
+        if notes_dir and os.path.isdir(notes_dir):
+            _, note_ids = kn.notes_for_prompt(conn, notes_dir, self.agent, account_id=account_id,
+                                              decision_ref=uid, max_chars=800)
+        tag = f" notes shown: {','.join(note_ids)}." if note_ids else ""
+        if action == "exit":
+            return dict(order_uid=uid, account_id=account_id, proposed_by=self.name, instrument=self.instrument,
+                        side=side, quantity=qty, entry_price=cur["c"], stop_price=None, leverage=None,
+                        margin_per_unit_cents=0, risk_cents=0,
+                        reasoning=f"exit: close reverted through fast EMA.{tag}")
+        return dict(order_uid=uid, account_id=account_id, proposed_by=self.name, instrument=self.instrument,
+                    side=side, quantity=qty, entry_price=cur["c"], stop_price=round(stop, 2), leverage=None,
+                    margin_per_unit_cents=spec["margin_cents"], risk_cents=int(round(qty * per_contract)),
+                    reasoning=f"entry: EMA trend pullback; stop {self.stop_atr_mult} ATR.{tag}")

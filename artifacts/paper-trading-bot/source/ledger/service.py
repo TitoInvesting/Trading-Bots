@@ -1,4 +1,4 @@
-"""Entry points (2026-11-16).   python3 service.py init | runner | dashboard | check | demo | backtest FILE | backtest-demo | audit | expansion [FIRM] | cost-stress FILE INST | holdout FILE INST NAME | spend [plan|cost] | prompts [list|register|promote] | eval-sim FILE INST | lucid-account NAME SIZE INST=N CHECKED_ON | ntfy-test | official-calendar
+"""Entry points (2026-11-16).   python3 service.py init | runner | dashboard | check | demo | backtest FILE | backtest-demo | audit | expansion [FIRM] | cost-stress FILE INST [trend|pullback] | holdout FILE INST NAME | spend [plan|cost] | prompts [list|register|promote] | eval-sim FILE INST | lucid-account NAME SIZE INST=N CHECKED_ON | ntfy-test | official-calendar
 Config comes from environment variables (put secrets in the host's secrets manager, never in files):
   LEDGER_DB (default ./ledger.db)  NOTES_DIR (default ./research_notes)  HEARTBEAT (default ./heartbeat.json)
   BARS_CSV (csv: instrument,ts,o,h,l,c)  RUN_INTERVAL seconds (default 60)  DASH_TOKEN  DASH_SECRET  DASH_TOTP_SECRET (two-step login; make one with: totp-new)  PORT
@@ -18,13 +18,14 @@ NOTES = os.environ.get("NOTES_DIR", "research_notes")
 HB = os.environ.get("HEARTBEAT", "heartbeat.json")
 
 
-def _wrap(bot):
+def _wrap(bot, conn=None):
     """LLM_REVIEW=1 puts the model reviewer in front of each rule bot. LLM_PROVIDER picks the service (default anthropic, which needs ANTHROPIC_API_KEY); caps and prices in llm_agent.py."""
     if os.environ.get("LLM_REVIEW") != "1":
         return bot
     import llm_agent as la
     try:
-        client = la.make_client()
+        provider = (os.environ.get("LLM_PROVIDER") or "anthropic").strip().lower()
+        client = la.make_client(conn=conn) if provider == "gemini-tiered" else la.make_client()
     except Exception as e:
         print("LLM review requested but unavailable:", e, "- entries will be skipped, not auto-approved")
         client = None
@@ -35,7 +36,7 @@ def build_runner(conn, bars_by_inst, interval_note=""):
     feed = md.ReplayFeed(bars_by_inst)
     assignments = []
     for (aid,) in conn.execute("SELECT id FROM accounts WHERE mode IN ('paper','prop_sim') ORDER BY id").fetchall():
-        assignments.append((aid, [_wrap(bots.TrendBot(f"trend-{i.lower()}", i)) for i in feed.instruments()
+        assignments.append((aid, [_wrap(bots.TrendBot(f"trend-{i.lower()}", i), conn) for i in feed.instruments()
                                   if conn.execute("SELECT 1 FROM instrument_limits WHERE account_id = ? AND instrument = ?",
                                                   (aid, i)).fetchone()]))
     import notify_ntfy
@@ -181,13 +182,19 @@ def main(argv):
         except backtest.HoldoutAlreadyUsed as exc:
             print("REFUSED:", exc)
     elif cmd == "cost-stress":
-        # python3 service.py cost-stress FILE INSTRUMENT   (FirstRate bar file; default trend-bot settings)
+        # python3 service.py cost-stress FILE INSTRUMENT [trend|pullback]
         import backtest
         import market_data
-        bars, bad = market_data.load_firstrate(sys.argv[2], sys.argv[3])
-        n = len(bars[sys.argv[3]])
+        if len(argv) not in (4, 5) or (len(argv) == 5 and argv[4] not in ("trend", "pullback")):
+            sys.exit("usage: python3 service.py cost-stress FILE INSTRUMENT [trend|pullback]")
+        strategy = argv[4] if len(argv) == 5 else "trend"
+        bars, bad = market_data.load_firstrate(argv[2], argv[3])
+        n = len(bars[argv[3]])
         print(f"{n} bars loaded, {bad} bad rows skipped")
-        res = backtest.cost_stress(bars, dict(channel=20, exit_channel=10, atr_n=14, atr_mult=2.0))
+        if strategy == "pullback":
+            res = backtest.cost_stress(bars, {}, make_bot=backtest.make_pullback_bot)
+        else:
+            res = backtest.cost_stress(bars, dict(channel=20, exit_channel=10, atr_n=14, atr_mult=2.0))
         print("\n".join(backtest.cost_stress_lines(res)))
     elif cmd == "expansion":
         import expansion

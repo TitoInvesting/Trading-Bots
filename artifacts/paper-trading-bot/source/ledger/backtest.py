@@ -64,6 +64,10 @@ def make_trend_bot(instrument, params):
     return botmod.TrendBot(f"trend-{instrument.lower()}", instrument, **params)
 
 
+def make_pullback_bot(instrument, params):
+    return botmod.PullbackBot(f"pullback-{instrument.lower()}", instrument, **params)
+
+
 def run_backtest(bars_by_inst, params, make_bot=make_trend_bot, trade_from=None, fill_at="next_open",
                  ignore_loss_limits=True, size_cents=5_000_000, risk_per_trade_pct=0.5, cap=5):
     """Run one parameter set. Returns dict(trips, pnls, stats). ignore_loss_limits=True measures the raw strategy
