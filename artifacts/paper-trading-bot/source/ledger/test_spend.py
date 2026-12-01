@@ -52,7 +52,7 @@ class Spend(unittest.TestCase):
         acct = pa.add_prop_account(self.conn, name="f1", firm="F", platform="p", rule_set_name="x",
                                    size_cents=5_000_000, instrument_caps={"MNQ": 5}, now=T)
         lc.append_entry(self.conn, ts=T, account_id=acct, entry_type="eval_fee", amount_cents=-13_600, reasoning="eval")
-        lc.append_entry(self.conn, ts=T, account_id=acct, entry_type="payout", amount_cents=50_000, reasoning="payout")
+        lc.append_entry(self.conn, ts=T, account_id=acct, entry_type="payout", amount_cents=-50_000, reasoning="payout")
         spend.set_plan(self.conn, 100_000, "2027-06-30", now=T)
         spend.record_cost(self.conn, 2_000, "replit", "hosting", now=T)
         st = spend.status(self.conn, today=TODAY)

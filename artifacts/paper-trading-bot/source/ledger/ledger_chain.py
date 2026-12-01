@@ -34,7 +34,8 @@ def utc_now() -> str:
 
 def open_db(path: str) -> sqlite3.Connection:
     """Open the ledger database with foreign keys enforced (SQLite defaults to off)."""
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=15.0)
+    conn.execute("PRAGMA busy_timeout = 15000")
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 

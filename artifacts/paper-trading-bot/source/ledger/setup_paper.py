@@ -15,6 +15,16 @@ def init_db(path):
         with open(os.path.join(HERE, "ledger_schema.sql")) as f:
             conn.executescript(f.read())
     conn.execute("PRAGMA journal_mode = WAL")
+    # Refresh derived accounting for existing ledgers without rewriting any entries.
+    conn.execute("DROP VIEW IF EXISTS prop_net_result")
+    conn.execute("""CREATE VIEW prop_net_result AS
+        SELECT account_id,
+               SUM(CASE WHEN entry_type='payout' THEN -amount_cents ELSE 0 END) AS payouts_cents,
+               SUM(CASE WHEN entry_type='eval_fee' THEN amount_cents ELSE 0 END) AS fees_cents,
+               SUM(CASE WHEN entry_type='payout' THEN -amount_cents
+                        WHEN entry_type='eval_fee' THEN amount_cents ELSE 0 END) AS net_cents
+        FROM entries GROUP BY account_id""")
+    conn.commit()
     return conn
 
 

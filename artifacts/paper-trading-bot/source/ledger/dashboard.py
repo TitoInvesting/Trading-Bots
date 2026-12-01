@@ -79,6 +79,15 @@ li{margin:4px 0}
 <form method="post" action="/control"><input type="hidden" name="csrf" value="{{ csrf }}">
  <input type="hidden" name="scope" value="system">
  <button class="stop" name="action" value="pause">Pause everything</button><button name="action" value="resume">Resume</button></form>
+<details style="margin:16px 0;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--card);overflow-wrap:anywhere">
+<summary style="cursor:pointer;font-weight:600">Operating rules (how we do not lose)</summary>
+<ol style="padding-left:22px;line-height:1.6">
+<li><b>Prove it on paper first.</b> Require 30+ trades, the t-stat bar, placebo, holdout, and all-rules prop simulation. Kill failing ideas for $0.</li>
+<li><b>After-cost math only.</b> Results must survive pessimistic fees, spreads, and slippage. Trade slower.</li>
+<li><b>Survive first.</b> Hard limits stay in code. Keep size small, never widen stops or average down, and log overrides.</li>
+<li><b>Never guess market rules.</b> Use an owner-checked rule sheet, re-checked every 30 days, or stay flat.</li>
+<li><b>Respect the spending cap &amp; stop date.</b> Judge by payouts minus ALL costs. Keep long-term savings separate.</li>
+</ol></details>
 <h2>Money made <small>(trading results after fees; paper and live are never added together)</small></h2>
 <div class="tbl fit"><table><tr><th></th><th>Today</th><th>Last 7 days</th><th>This month</th><th>All time</th></tr>
 {% for kind, mm in money %}<tr><td>{{ kind }}</td>{% for p in periods %}<td class="{{ 'ok' if mm.totals[p] > 0 else ('bad' if mm.totals[p] < 0 else '') }}">{{ mm.totals[p]|usd }}</td>{% endfor %}</tr>{% endfor %}</table></div>
@@ -311,7 +320,8 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
     code_dir = code_dir or os.path.dirname(os.path.abspath(__file__))
     app = Flask(__name__)
     app.secret_key = secret
-    app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict")
+    app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict",
+                      SESSION_COOKIE_SECURE=(os.environ.get("DASH_SECURE_COOKIE") == "1"))
     app.jinja_env.filters["la"] = _to_la
     app.jinja_env.filters["usd"] = lambda c: ("-" if c < 0 else "+" if c > 0 else "") + "$" + format(abs(c) / 100, ",.2f")
 
@@ -364,44 +374,46 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
     def home():
         guard()
         conn = db()
-        hb_ok, hb_age = rn.check_heartbeat(conn, heartbeat_path)
-        accounts = []
-        for (aid, name, mode) in conn.execute("SELECT id, name, mode FROM accounts ORDER BY id").fetchall():
-            bal = conn.execute("SELECT COALESCE(SUM(amount_cents),0) FROM entries WHERE account_id = ?", (aid,)).fetchone()[0]
-            mark = conn.execute("SELECT open_pnl_cents FROM equity_marks WHERE account_id = ? ORDER BY id DESC LIMIT 1", (aid,)).fetchone()
-            pos = ", ".join(f"{i} {q:+g}" for i, q in conn.execute(
-                "SELECT instrument, net_quantity FROM open_positions WHERE account_id = ?", (aid,))) or "flat"
-            paused = (cb._latest_instruction(conn, aid, ("pause", "resume")) == "pause"
-                      or cb._latest_instruction(conn, None, ("pause", "resume")) == "pause")
-            accounts.append(dict(id=aid, name=name, mode=mode, balance=bal, open_pnl=mark[0] if mark else None,
-                                 positions=pos, paused=paused))
-        orders = [dict(ts=r[0], proposed_by=r[1], side=r[2], quantity=r[3], instrument=r[4], decision=r[5],
-                       why=", ".join(json.loads(r[6])) if r[6] else (r[7] or ""))
-                  for r in conn.execute("SELECT ts, proposed_by, side, quantity, instrument, decision, refusal_reasons, reasoning "
-                                        "FROM orders ORDER BY id DESC LIMIT 15")]
-        alerts = [dict(ts=r[0], severity=r[1], title=r[2], detail=r[3]) for r in conn.execute(
-            "SELECT ts, severity, title, detail FROM alerts ORDER BY id DESC LIMIT 8")]
-        notes = []
-        for n in kn.load_notes(notes_dir) if os.path.isdir(notes_dir) else []:
-            uses = conn.execute("SELECT COUNT(*) FROM note_uses WHERE note_id = ?", (n["id"],)).fetchone()[0]
-            notes.append(dict(id=n["id"], title=n["title"], status=kn.current_status(conn, n), uses=uses))
-        scores = sc.report_lines(sc.compute(conn))
-        open_notes = imp.list_notes(conn, "open")
-        last_backup = _last_backup(backup_dir)
-        msg = session.pop("msg", None)
-        expansion_res = session.pop("expansion", None)
-        row = conn.execute("SELECT firm FROM prop_firm_caps_current ORDER BY id DESC LIMIT 1").fetchone()
-        firm_default = row[0] if row else "Lucid"
-        system_paused = cb._latest_instruction(conn, None, ("pause", "resume")) == "pause"
-        spend_st = spend.status(conn)
-        money = []
-        live_ids = [a["id"] for a in accounts if a["mode"] == "live"]
-        practice_ids = [a["id"] for a in accounts if a["mode"] != "live"]
-        if live_ids:
-            money.append(("Live", money_made.summary(conn, live_ids)))
-        if practice_ids or not live_ids:
-            money.append(("Practice (paper)", money_made.summary(conn, practice_ids)))
-        conn.close()
+        try:
+            hb_ok, hb_age = rn.check_heartbeat(conn, heartbeat_path)
+            accounts = []
+            for (aid, name, mode) in conn.execute("SELECT id, name, mode FROM accounts ORDER BY id").fetchall():
+                bal = conn.execute("SELECT COALESCE(SUM(amount_cents),0) FROM entries WHERE account_id = ?", (aid,)).fetchone()[0]
+                mark = conn.execute("SELECT open_pnl_cents FROM equity_marks WHERE account_id = ? ORDER BY id DESC LIMIT 1", (aid,)).fetchone()
+                pos = ", ".join(f"{i} {q:+g}" for i, q in conn.execute(
+                    "SELECT instrument, net_quantity FROM open_positions WHERE account_id = ?", (aid,))) or "flat"
+                paused = (cb._latest_instruction(conn, aid, ("pause", "resume")) == "pause"
+                          or cb._latest_instruction(conn, None, ("pause", "resume")) == "pause")
+                accounts.append(dict(id=aid, name=name, mode=mode, balance=bal, open_pnl=mark[0] if mark else None,
+                                     positions=pos, paused=paused))
+            orders = [dict(ts=r[0], proposed_by=r[1], side=r[2], quantity=r[3], instrument=r[4], decision=r[5],
+                           why=", ".join(json.loads(r[6])) if r[6] else (r[7] or ""))
+                      for r in conn.execute("SELECT ts, proposed_by, side, quantity, instrument, decision, refusal_reasons, reasoning "
+                                            "FROM orders ORDER BY id DESC LIMIT 15")]
+            alerts = [dict(ts=r[0], severity=r[1], title=r[2], detail=r[3]) for r in conn.execute(
+                "SELECT ts, severity, title, detail FROM alerts ORDER BY id DESC LIMIT 8")]
+            notes = []
+            for n in kn.load_notes(notes_dir) if os.path.isdir(notes_dir) else []:
+                uses = conn.execute("SELECT COUNT(*) FROM note_uses WHERE note_id = ?", (n["id"],)).fetchone()[0]
+                notes.append(dict(id=n["id"], title=n["title"], status=kn.current_status(conn, n), uses=uses))
+            scores = sc.report_lines(sc.compute(conn))
+            open_notes = imp.list_notes(conn, "open")
+            last_backup = _last_backup(backup_dir)
+            msg = session.pop("msg", None)
+            expansion_res = session.pop("expansion", None)
+            row = conn.execute("SELECT firm FROM prop_firm_caps_current ORDER BY id DESC LIMIT 1").fetchone()
+            firm_default = row[0] if row else "Lucid"
+            system_paused = cb._latest_instruction(conn, None, ("pause", "resume")) == "pause"
+            spend_st = spend.status(conn)
+            money = []
+            live_ids = [a["id"] for a in accounts if a["mode"] == "live"]
+            practice_ids = [a["id"] for a in accounts if a["mode"] != "live"]
+            if live_ids:
+                money.append(("Live", money_made.summary(conn, live_ids)))
+            if practice_ids or not live_ids:
+                money.append(("Practice (paper)", money_made.summary(conn, practice_ids)))
+        finally:
+            conn.close()
         return render_template_string(PAGE, paused=system_paused, hb_ok=hb_ok, hb_age=hb_age, accounts=accounts,
                                       alerts=alerts, orders=orders, notes=notes, scores=scores, open_notes=open_notes, last_backup=last_backup, backup_dir=backup_dir, msg=msg, live_names=[a['name'] for a in accounts if a['mode'] == 'live'], no_2fa=(any(a['mode'] == 'live' for a in accounts) and not totp_secret), expansion=expansion_res, firm_default=firm_default, spend_st=spend_st, money=money, periods=money_made.PERIODS, spend_cats=spend.CATEGORIES,
                                       areas=imp.AREAS, severities=imp.SEVERITIES, csrf=session["csrf"])
@@ -541,24 +553,31 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
         if action not in ("pause", "resume"):
             abort(400)
         conn = db()
-        acct = None if scope == "system" else int(scope)
-        if acct is not None and not conn.execute("SELECT 1 FROM accounts WHERE id = ?", (acct,)).fetchone():
-            abort(400)
-        conn.execute("INSERT INTO instructions (ts, account_id, kind, payload, issued_by) VALUES (?,?,?,?,?)",
-                     (lc.utc_now(), acct, action, json.dumps({"via": "dashboard"}), "user"))
-        conn.commit()
-        conn.close()
+        try:
+            try:
+                acct = None if scope == "system" else int(scope)
+            except (TypeError, ValueError):
+                abort(400)
+            if acct is not None and not conn.execute("SELECT 1 FROM accounts WHERE id = ?", (acct,)).fetchone():
+                abort(400)
+            conn.execute("INSERT INTO instructions (ts, account_id, kind, payload, issued_by) VALUES (?,?,?,?,?)",
+                         (lc.utc_now(), acct, action, json.dumps({"via": "dashboard"}), "user"))
+            conn.commit()
+        finally:
+            conn.close()
         return redirect("/")
 
     @app.route("/notes/<note_id>", methods=["POST"])
     def note_status(note_id):
         guard(); check_csrf()
         conn = db()
-        known = {n["id"] for n in kn.load_notes(notes_dir)}
-        if note_id not in known:
-            abort(404)
-        kn.set_status(conn, note_id, request.form.get("status", ""), set_by="tito", reason="dashboard")
-        conn.close()
+        try:
+            known = {n["id"] for n in kn.load_notes(notes_dir)}
+            if note_id not in known:
+                abort(404)
+            kn.set_status(conn, note_id, request.form.get("status", ""), set_by="tito", reason="dashboard")
+        finally:
+            conn.close()
         return redirect("/")
 
 
@@ -569,10 +588,12 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
             res = bk.backup_everything(db_path, backup_dir, code_paths=[code_dir],
                                        extra_paths=[notes_dir] if os.path.isdir(notes_dir) else [])
             conn = db()
-            conn.execute("INSERT INTO log_events (ts, actor, kind, reasoning) VALUES (?,?,?,?)",
-                         (lc.utc_now(), "user", "config_change", "backup saved from the dashboard: " + os.path.basename(res["path"])))
-            conn.commit()
-            conn.close()
+            try:
+                conn.execute("INSERT INTO log_events (ts, actor, kind, reasoning) VALUES (?,?,?,?)",
+                             (lc.utc_now(), "user", "config_change", "backup saved from the dashboard: " + os.path.basename(res["path"])))
+                conn.commit()
+            finally:
+                conn.close()
             session["msg"] = f"Copy saved ({res['files']} files)."
         except Exception as exc:
             session["msg"] = "Backup FAILED: " + imp.scrub(str(exc))
@@ -643,7 +664,8 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
             session["msg"] = "Note saved."
         except ValueError as exc:
             session["msg"] = "Note not saved: " + str(exc)
-        conn.close()
+        finally:
+            conn.close()
         return redirect(_back())
 
     @app.route("/improve/<int:note_id>/status", methods=["POST"])
@@ -654,7 +676,8 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
             imp.set_status(conn, note_id, request.form.get("status", ""), "user", "dashboard")
         except ValueError:
             abort(400)
-        conn.close()
+        finally:
+            conn.close()
         return redirect(_back())
 
     @app.route("/improve/<int:note_id>/export", methods=["POST"])
@@ -665,16 +688,19 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
             text = imp.export_for_claude(conn, note_id)
         except ValueError:
             abort(404)
-        conn.close()
+        finally:
+            conn.close()
         return render_template_string(EXPORT, nid=note_id, text=text)
 
     @app.route("/api/status")
     def api_status():
         guard()
         conn = db()
-        ok, age = rn.check_heartbeat(conn, heartbeat_path)
-        paused = cb._latest_instruction(conn, None, ("pause", "resume")) == "pause"
-        conn.close()
+        try:
+            ok, age = rn.check_heartbeat(conn, heartbeat_path)
+            paused = cb._latest_instruction(conn, None, ("pause", "resume")) == "pause"
+        finally:
+            conn.close()
         return jsonify(heartbeat_ok=ok, heartbeat_age_seconds=age, paused=paused)
 
     return app

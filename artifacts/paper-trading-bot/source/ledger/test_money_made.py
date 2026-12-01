@@ -33,7 +33,7 @@ class Periods(unittest.TestCase):
         add(self.conn, self.a, "2026-11-20T18:00:00Z", "realized_pnl", 1000)
         add(self.conn, self.a, "2026-11-20T18:00:00Z", "fee", -150)
         add(self.conn, self.a, "2026-11-20T18:00:00Z", "funding", -10)
-        for kind, c in (("deposit", 5_000_000), ("payout", 40_000), ("eval_fee", -13_600), ("withdrawal", -100)):
+        for kind, c in (("deposit", 5_000_000), ("payout", -40_000), ("eval_fee", -13_600), ("withdrawal", -100)):
             add(self.conn, self.a, "2026-11-20T18:00:00Z", kind, c)
         self.assertEqual(mm.summary(self.conn, [self.a], now=NOW)["totals"]["all"], 840)
 

@@ -262,12 +262,14 @@ SELECT a.id AS account_id,
                            AND w.entry_type IN ('withdrawal','transfer_out','payout'))) AS baseline_cents
 FROM accounts a;
 
--- Prop accounts are judged by payouts minus fees (evaluation, reset and trading fees).
+-- Real project results: negative payout outflows received by the owner minus evaluation fees.
+-- Simulated per-trade commissions affect trading results, not real project spending.
 CREATE VIEW prop_net_result AS
 SELECT account_id,
-       SUM(CASE WHEN entry_type='payout' THEN amount_cents ELSE 0 END)                      AS payouts_cents,
-       SUM(CASE WHEN entry_type IN ('eval_fee','fee') THEN amount_cents ELSE 0 END)          AS fees_cents,
-       SUM(CASE WHEN entry_type IN ('payout','eval_fee','fee') THEN amount_cents ELSE 0 END) AS net_cents
+       SUM(CASE WHEN entry_type='payout' THEN -amount_cents ELSE 0 END) AS payouts_cents,
+       SUM(CASE WHEN entry_type='eval_fee' THEN amount_cents ELSE 0 END) AS fees_cents,
+       SUM(CASE WHEN entry_type='payout' THEN -amount_cents
+                WHEN entry_type='eval_fee' THEN amount_cents ELSE 0 END) AS net_cents
 FROM entries GROUP BY account_id;
 
 -- PATCH (2026-11-12): what the bots actually EARNED. Only trading results and trading costs count

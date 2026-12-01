@@ -88,20 +88,38 @@ class Runner:
             bars = {i: self.feed.last(i) for i in self.feed.instruments()}
             report["stops"] += pb.check_stops(self.conn, acct, bars, now)
             open_pnl = pb.open_pnl_cents(self.conn, acct, {i: b["c"] for i, b in bars.items()})
-            report["watchdog"].append(wd.check_open_loss(self.conn, acct, open_pnl, now))
+            acct_wd = [wd.check_open_loss(self.conn, acct, open_pnl, now)]
+            lucid_w = None
             if lr.rules(self.conn, acct) is not None:
-                report["watchdog"].append(wd.check_lucid(self.conn, acct, open_pnl, now))
-            for w in report["watchdog"][-2:]:
+                lucid_w = wd.check_lucid(self.conn, acct, open_pnl, now)
+                acct_wd.append(lucid_w)
+            report["watchdog"].extend(acct_wd)
+            for w in acct_wd:
                 if w.get("paused_now"):
+                    why = w.get("reason") or (", ".join(w.get("reasons") or []) or "unknown")
                     al.raise_alert(self.conn, source="watchdog", severity="urgent",
-                                   title=f"Account {acct} paused: {w.get('reason')}",
-                                   detail=f"open P&L {open_pnl} cents", dedupe_key=f"watchdog-{acct}-{w.get('reason')}",
+                                   title=f"Account {acct} paused: {why}",
+                                   detail=f"open P&L {open_pnl} cents", dedupe_key=f"watchdog-{acct}-{why}",
                                    quiet_hours=1, now=now, notify=self.notify)
-            bal = self.conn.execute("SELECT COALESCE(SUM(amount_cents),0) FROM entries WHERE account_id = ?",
-                                    (acct,)).fetchone()[0]
-            self.conn.execute("INSERT INTO equity_marks (ts, account_id, open_pnl_cents, balance_cents, equity_cents) "
-                              "VALUES (?,?,?,?,?)", (now, acct, open_pnl, bal, bal + open_pnl))
-            self.conn.commit()
+            if lucid_w and lucid_w.get("flatten_now"):
+                why_flat = ", ".join(lucid_w.get("reasons") or ["lucid_rule"])
+                flattens = pb.flatten_all(self.conn, acct, bars, now, reason=f"lucid flatten: {why_flat}")
+                report.setdefault("flattens", []).extend(flattens)
+                for f in flattens:
+                    if f.get("refused"):
+                        al.raise_alert(self.conn, source="watchdog", severity="urgent",
+                                       title=f"Account {acct} could NOT flatten {f['instrument']}",
+                                       detail=f"{why_flat}; refused: {f['refused']}",
+                                       dedupe_key=f"flatten-fail-{acct}-{f['instrument']}",
+                                       quiet_hours=1, now=now, notify=self.notify)
+            if lucid_w is None:
+                bal = self.conn.execute("SELECT COALESCE(SUM(amount_cents),0) FROM entries WHERE account_id = ?",
+                                        (acct,)).fetchone()[0]
+                self.conn.execute("INSERT INTO equity_marks (ts, account_id, open_pnl_cents, balance_cents, equity_cents) "
+                                  "VALUES (?,?,?,?,?)", (now, acct, open_pnl, bal, bal + open_pnl))
+                self.conn.commit()
+            if lucid_w and lucid_w.get("flatten_now"):
+                continue
             flat = not self.conn.execute("SELECT 1 FROM open_positions WHERE account_id = ?", (acct,)).fetchone()
             if flat and (self.paused() or cb._latest_instruction(self.conn, acct, ("pause", "resume")) == "pause"):
                 continue                                # paused and nothing to exit: bots stay quiet

@@ -30,7 +30,7 @@ class Expansion(unittest.TestCase):
         self.conn.execute("INSERT INTO scorecards (computed_ts, strategy_id, market, n_trades, counts_as_proven) "
                           "VALUES (?,1,'futures',40,1)", (T,))
         self.conn.commit()
-        lc.append_entry(self.conn, ts=T, account_id=self.acct, entry_type="payout", amount_cents=50_000,
+        lc.append_entry(self.conn, ts=T, account_id=self.acct, entry_type="payout", amount_cents=-50_000,
                         reasoning="test")
         spend.set_plan(self.conn, 100_000, "2027-06-30", now=T)
 

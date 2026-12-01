@@ -67,7 +67,8 @@ def find_issues(conn, now=None, last_backup_ts=None, days=7):
     for actor, n in conn.execute(
             "SELECT actor, COUNT(*) FROM log_events WHERE kind='no_trade' AND ts>=? GROUP BY actor", (since,)):
         sized = conn.execute("SELECT COUNT(*) FROM log_events WHERE kind='no_trade' AND actor=? AND ts>=? "
-                             "AND reasoning LIKE '%zero%'", (actor, since)).fetchone()[0]
+                             "AND (reasoning LIKE '%zero%' OR reasoning LIKE '%one contract risks more%')",
+                             (actor, since)).fetchone()[0]
         if n >= 20 and sized / n > 0.8:
             out.append(dict(
                 area="risk", severity="info", title=f"{actor}: sized to zero contracts most of the time",

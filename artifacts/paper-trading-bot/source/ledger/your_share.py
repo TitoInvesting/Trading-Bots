@@ -9,7 +9,7 @@ import money_made
 def summary(conn, split_pct=90.0):
     rows = []
     for aid, name, mode in conn.execute("SELECT id, name, mode FROM accounts WHERE mode IN ('prop_sim','live') ORDER BY id"):
-        paid = conn.execute("SELECT COALESCE(SUM(amount_cents),0) FROM entries WHERE account_id = ? AND entry_type = 'payout'", (aid,)).fetchone()[0]
+        paid = conn.execute("SELECT COALESCE(-SUM(amount_cents),0) FROM entries WHERE account_id = ? AND entry_type = 'payout'", (aid,)).fetchone()[0]
         fees = conn.execute("SELECT COALESCE(-SUM(amount_cents),0) FROM entries WHERE account_id = ? AND entry_type = 'eval_fee'", (aid,)).fetchone()[0]
         made = money_made.summary(conn, [aid])["totals"]["all"]
         est = int(max(0, made) * split_pct / 100)

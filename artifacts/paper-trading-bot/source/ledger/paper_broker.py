@@ -76,6 +76,34 @@ def execute(conn, order_id, price, now):
     return dict(order_id=order_id, price=price, realized_cents=realized, fee_cents=fee)
 
 
+def flatten_all(conn, account_id, bars, now, reason="watchdog flatten"):
+    """Close paper positions through the breaker; report missing prices and refusals."""
+    results = []
+    positions = conn.execute("SELECT instrument FROM open_positions WHERE account_id = ?",
+                             (account_id,)).fetchall()
+    for (inst,) in positions:
+        net, _ = position_state(conn, account_id, inst)
+        if abs(net) < EPS:
+            continue
+        bar = bars.get(inst)
+        if bar is None:
+            results.append({"instrument": inst, "refused": ["no_bar_price"]})
+            continue
+        side = "sell" if net > 0 else "buy"
+        px = fill_price(side, bar["c"], inst, bar=bar)
+        proposal = dict(order_uid=f"flatten-{account_id}-{inst}-{bar['ts']}", account_id=account_id,
+                        proposed_by="watchdog", instrument=inst, side=side, quantity=abs(net),
+                        entry_price=px, stop_price=None, leverage=None, margin_per_unit_cents=0,
+                        risk_cents=0, reasoning=reason)
+        res = cb.evaluate(conn, proposal, now=now)
+        if res["decision"] == "approved":
+            fill = execute(conn, res["order_id"], px, now)
+            results.append({"instrument": inst, "fill": fill})
+        else:
+            results.append({"instrument": inst, "refused": res["reasons"]})
+    return results
+
+
 def open_pnl_cents(conn, account_id, last_prices):
     """Open profit/loss in cents, marked at the latest prices (dict instrument -> price)."""
     total = 0

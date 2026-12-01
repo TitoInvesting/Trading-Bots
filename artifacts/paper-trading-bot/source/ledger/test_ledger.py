@@ -210,7 +210,7 @@ class SpecCases(unittest.TestCase):
         other = add_account(self.conn, name="second")
         entry(self.conn, self.acct, "realized_pnl", -12_345)
         entry(self.conn, other, "fee", -250)
-        entry(self.conn, other, "payout", 40_000)
+        entry(self.conn, other, "payout", -40_000)
         replay = {}
         for acct, cents in self.conn.execute("SELECT account_id, amount_cents FROM entries ORDER BY id"):
             replay[acct] = replay.get(acct, 0) + cents

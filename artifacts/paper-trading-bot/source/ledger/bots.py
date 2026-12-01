@@ -70,6 +70,12 @@ class TrendBot:
             stop = cur["c"] - stop_dist if side == "buy" else cur["c"] + stop_dist
             risk_pct, cap, bal = self._limits(conn, account_id)
             per_contract = stop_dist * spec["point_value"] * 100 + 2 * spec["fee_cents"]
+            if stop_dist <= 0 or per_contract <= 0:
+                conn.execute("INSERT INTO log_events (ts, account_id, actor, kind, reasoning) VALUES (?,?,?,?,?)",
+                             (cur["ts"], account_id, self.name, "no_trade",
+                              "signal skipped: zero volatility (ATR is 0); no valid stop can be set"))
+                conn.commit()
+                return None
             qty = min(math.floor(bal * risk_pct / 100 * 0.9 / per_contract), cap)   # 10% below the breaker's limit
             if qty < 1:
                 conn.execute("INSERT INTO log_events (ts, account_id, actor, kind, reasoning, detail) VALUES (?,?,?,?,?,?)",

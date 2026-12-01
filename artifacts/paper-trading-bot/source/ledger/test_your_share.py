@@ -31,7 +31,7 @@ class Share(unittest.TestCase):
         self.assertEqual(ys.summary(self.conn)["rows"], [])
         self.prop()
         add(self.conn, self.paper, "eval_fee", -13_600)
-        add(self.conn, self.paper, "payout", 50_000)
+        add(self.conn, self.paper, "payout", -50_000)
         add(self.conn, self.paper, "realized_pnl", 100_000)
         s = ys.summary(self.conn, 90)
         r = s["rows"][0]
@@ -47,7 +47,7 @@ class Share(unittest.TestCase):
         self.c.post("/login", data={"token": "tok"})
         self.assertIn("No prop-firm accounts yet", self.c.get("/share").get_data(as_text=True))
         self.prop()
-        add(self.conn, self.paper, "payout", 50_000)
+        add(self.conn, self.paper, "payout", -50_000)
         html = self.c.get("/share?split=80").get_data(as_text=True)
         self.assertIn("Paid to you", html)
         self.assertIn("80%", html)
