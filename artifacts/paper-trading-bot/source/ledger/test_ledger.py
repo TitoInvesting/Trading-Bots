@@ -774,7 +774,7 @@ class ImprovementNotes(unittest.TestCase):
         self.conn.commit()
         n = self.note(evidence={"log_event_ids": [1]})
         text = imp.export_for_claude(self.conn, n, now=NOW)
-        for needle in ("IMPROVEMENT NOTE FOR CLAUDE", "Pullback strategy keeps losing", "22 trades",
+        for needle in ("IMPROVEMENT NOTE FOR AI", "Pullback strategy keeps losing", "22 trades",
                        "went long ES", "without Tito's go-ahead"):
             self.assertIn(needle, text)
         self.assertEqual(imp.list_notes(self.conn, status="sent_to_claude")[0]["id"], n)

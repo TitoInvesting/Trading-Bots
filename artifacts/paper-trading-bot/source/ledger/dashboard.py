@@ -29,11 +29,19 @@ import knowledge as kn
 import ledger_chain as lc
 import runner as rn
 import scorecards as sc
+import predictions
+import to_add
+from to_add_view import TEMPLATE as TO_ADD
 
-EXPORT = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Copy for Claude</title><body style="font:15px system-ui;max-width:900px;margin:0 auto;padding:20px 12px;background:#0E1116;color:#E8ECF1">
-<h2>Note #{{ nid }} ready to copy</h2><p>Paste this into a Claude chat. It marks the note as sent.</p>
+EXPORT = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Copy for AI</title><body style="font:15px system-ui;max-width:900px;margin:0 auto;padding:20px 12px;background:#0E1116;color:#E8ECF1">
+<h2>{{ 'To-Add item' if item_export else 'Note' }} #{{ nid }} ready to copy</h2><p>Paste this into an AI chat. {{ 'Copying does not change checklist status.' if item_export else 'It marks the note as sent.' }}</p>
 <textarea id="t" rows="24" style="width:100%;background:#171C24;color:#E8ECF1;border:1px solid #3A4553;border-radius:10px" readonly>{{ text }}</textarea>
-<p><button style="min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #3A4553;background:#1E2530;color:#E8ECF1;font-weight:600" onclick="navigator.clipboard.writeText(document.getElementById('t').value);this.textContent='Copied'">Copy</button> <a href="/" style="color:#6CB4FF">Back</a></p>"""
+<p><button id="copy" style="min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #3A4553;background:#1E2530;color:#E8ECF1;font-weight:600">Copy</button> <a href="{{ back if back in ('/', '/to-add', '/improvements') else '/' }}" style="display:inline-flex;align-items:center;min-height:44px;color:#6CB4FF">Back</a></p>
+<p id="copy-status" role="status"></p><script>
+document.getElementById('copy').addEventListener('click',async()=>{const t=document.getElementById('t');
+try{await navigator.clipboard.writeText(t.value);document.getElementById('copy-status').textContent='Copied';}
+catch(e){t.focus();t.select();document.getElementById('copy-status').textContent='Select and copy the text above manually.';}});
+</script></body></html>"""
 
 PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Trading bots</title>
 <style>
@@ -130,10 +138,11 @@ Firm: <input name="firm" value="{{ firm_default }}" size="14"> <button>Check if 
 {% if expansion %}<p class="{{ 'ok' if expansion.ready else 'bad' }}"><b>{{ expansion.firm }}: {{ 'READY to add one more account' if expansion.ready else 'NOT YET' }}</b></p>
 <ul>{% for t in expansion.blockers %}<li class="bad">Blocked: {{ t }}</li>{% endfor %}{% for t in expansion.passed %}<li class="ok">OK: {{ t }}</li>{% endfor %}</ul>{% endif %}
 <h3>Improvement notes <small>({{ open_notes|length }} open) <a href="/improvements">see all</a></small></h3>
+<p><small>Copy for AI gives text to paste into an AI chat. Nothing here changes trading.</small></p>
 {% if open_notes %}<div class="tbl"><table><tr><th>#</th><th>When</th><th>From</th><th>Area</th><th>Severity</th><th>Title</th><th></th></tr>
 {% for n in open_notes %}<tr><td>{{ n.id }}</td><td>{{ n.ts }}</td><td>{{ n.source }}</td><td>{{ n.area }}</td>
 <td class="{{ 'bad' if n.severity=='urgent' else '' }}">{{ n.severity }}</td><td>{{ n.title }}</td>
-<td><form method="post" action="/improve/{{ n.id }}/export" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Copy for Claude</button></form>
+<td><form method="post" action="/improve/{{ n.id }}/export" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Copy for AI</button></form>
 <form method="post" action="/improve/{{ n.id }}/status" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}">
 <button name="status" value="done">Done</button><button name="status" value="dismissed">Dismiss</button></form></td></tr>{% endfor %}</table></div>
 {% else %}<p>None open.</p>{% endif %}
@@ -234,13 +243,13 @@ IMPROVEMENTS = """<!doctype html><html lang="en"><meta charset="utf-8"><meta nam
 {{ nav|safe }}
 <h1>Improvements</h1>
 {% if msg %}<p><b>{{ msg }}</b></p>{% endif %}
-<p>Notes from you and the system about what to fix or change. "Copy for Claude" gives text to paste to me. Nothing here changes trading.</p>
+<p>Notes from you and the system about what to fix or change. "Copy for AI" gives text to paste into an AI chat. Nothing here changes trading.</p>
 <form method="get" action="/improvements"><select name="status">{% for v, label in statuses %}<option value="{{ v }}" {{ 'selected' if v == sel_status }}>{{ label }}</option>{% endfor %}</select>
 <select name="area"><option value="">All areas</option>{% for a in areas %}<option {{ 'selected' if a == sel_area }}>{{ a }}</option>{% endfor %}</select>
 <button>Show</button></form>
 {% for sev, items in groups %}{% if items %}<h2>{{ sev }} <small>({{ items|length }})</small></h2>
-{% for n in items %}<div class="card"><p><b>#{{ n.id }} {{ n.title }}</b><br><small>{{ n.ts|la }} / from {{ n.source }} / {{ n.area }} / {{ n.status }}</small></p>
-<form method="post" action="/improve/{{ n.id }}/export" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Copy for Claude</button></form>
+{% for n in items %}<div class="card"><p><b>#{{ n.id }} {{ n.title }}</b><br><small>{{ n.ts|la }} / from {{ n.source }} / {{ n.area }} / {{ 'Sent to AI' if n.status == 'sent_to_claude' else n.status }}</small></p>
+<form method="post" action="/improve/{{ n.id }}/export" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="next" value="/improvements"><button>Copy for AI</button></form>
 {% if n.status in ('open', 'sent_to_claude') %}<form method="post" action="/improve/{{ n.id }}/status" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="next" value="/improvements">
 <button name="status" value="done">Done</button><button name="status" value="dismissed">Dismiss</button></form>{% endif %}</div>{% endfor %}{% endif %}{% endfor %}
 {% if total == 0 %}<p>No notes match.</p>{% endif %}
@@ -293,7 +302,7 @@ def _last_backup(folder):
         return None
 
 
-_PAGES = (("/", "Home"), ("/decisions", "Decisions"), ("/scorecards", "Scorecards"), ("/improvements", "Improvements"), ("/share", "Your share"))
+_PAGES = (("/", "Home"), ("/decisions", "Decisions"), ("/scorecards", "Scorecards"), ("/improvements", "Improvements"), ("/to-add", "To-Add"), ("/share", "Your share"))
 
 
 def _nav_html(path, accounts):
@@ -307,8 +316,8 @@ def _nav_html(path, accounts):
 
 
 def _back():
-    """Where to return after a note action: only our own two pages, never a link the form supplied."""
-    return request.form.get("next") if request.form.get("next") in ("/", "/improvements") else "/"
+    """Only explicitly allowed local pages, never an arbitrary link supplied by a form."""
+    return request.form.get("next") if request.form.get("next") in ("/", "/to-add", "/improvements") else "/"
 
 
 def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, backup_dir=None, code_dir=None, totp_secret=None):
@@ -541,10 +550,98 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
         finally:
             conn.close()
         groups = [(sev, [n for n in notes if n["severity"] == sev]) for sev in ("urgent", "attention", "info")]
-        statuses = (("open", "Open"), ("sent_to_claude", "Sent to Claude"), ("done", "Done"), ("dismissed", "Dismissed"), ("", "All"))
+        statuses = (("open", "Open"), ("sent_to_claude", "Sent to AI"), ("done", "Done"), ("dismissed", "Dismissed"), ("", "All"))
         return render_template_string(IMPROVEMENTS, groups=groups, total=len(notes), statuses=statuses, sel_status=sel_status,
                                       sel_area=sel_area, areas=imp.AREAS, severities=imp.SEVERITIES, live_names=live_names,
                                       msg=session.pop("msg", None), csrf=session.get("csrf"))
+
+    @app.route("/to-add")
+    def to_add_page():
+        guard()
+        market = request.args.get("market", "")
+        tag = request.args.get("tag", "")
+        status = request.args.get("status", "todo")
+        market = "" if market == "all" else market
+        tag = "" if tag == "all" else tag
+        if (market and market not in {m[0] for m in to_add.MARKETS}) or (tag and tag not in to_add.TAGS):
+            abort(400)
+        if status not in (*to_add.STATUSES, "all"):
+            abort(400)
+        conn = db()
+        try:
+            to_add.seed_defaults(conn)
+            all_items = to_add.list_items(conn)
+            items = to_add.list_items(conn, market=market or None, tag=tag or None,
+                                      status=None if status == "all" else status)
+            rules = to_add.venue_rule_statuses(conn)
+        finally:
+            conn.close()
+        groups = [dict(slug=slug, label=label, student_role=role,
+                       open_count=sum(i["market"] == slug and i["status"] != "done" for i in all_items),
+                       items=[i for i in items if i["market"] == slug])
+                  for slug, label, role in to_add.MARKETS if not market or slug == market]
+        return render_template_string(
+            TO_ADD, style=_STYLE, rules=rules, groups=groups, markets=to_add.MARKETS,
+            tags=to_add.TAGS, statuses=to_add.STATUSES, selected_market=market, selected_tag=tag,
+            selected_status=status, csrf=session.get("csrf"), msg=session.pop("msg", None),
+            overall_open=sum(i["status"] != "done" for i in all_items))
+
+    @app.route("/to-add/new", methods=["POST"])
+    def to_add_new():
+        guard(); check_csrf()
+        conn = db()
+        try:
+            to_add.add_item(conn, market=request.form.get("market", ""), title=request.form.get("title", ""),
+                            detail=request.form.get("detail", ""), tag=request.form.get("tag", "ops"),
+                            platform=request.form.get("platform", "All"))
+        except ValueError:
+            abort(400)
+        finally:
+            conn.close()
+        session["msg"] = "To-Add item saved."
+        return redirect("/to-add")
+
+    @app.route("/to-add/<int:item_id>/status", methods=["POST"])
+    def to_add_status(item_id):
+        guard(); check_csrf()
+        conn = db()
+        try:
+            to_add.set_status(conn, item_id, request.form.get("status", ""))
+        except ValueError:
+            abort(400)
+        finally:
+            conn.close()
+        session["msg"] = "Checklist status updated. This does not change venue rules or trading permissions."
+        return redirect("/to-add")
+
+    @app.route("/to-add/<int:item_id>/export", methods=["POST"])
+    def to_add_export(item_id):
+        guard(); check_csrf()
+        conn = db()
+        try:
+            text = to_add.export_for_ai(conn, item_id)
+        except ValueError:
+            abort(404)
+        finally:
+            conn.close()
+        return render_template_string(EXPORT, nid=item_id, text=text, item_export=True,
+                                      back="/to-add" if "next" not in request.form else _back())
+
+    @app.route("/to-add/rules", methods=["POST"])
+    def to_add_rules():
+        guard(); check_csrf()
+        conn = db()
+        try:
+            fields = {key: imp.scrub(request.form.get(key, "").strip()) for key in (
+                "platform", "market_type", "settlement_source", "cutoff_rule", "tie_rule",
+                "fee_formula", "eligibility_note", "rules_checked_on")}
+            predictions.set_venue_rules(conn, **fields)
+        except ValueError:
+            abort(400)
+        finally:
+            conn.close()
+        session["msg"] = "Owner-entered venue Rule Sheet saved. Review its status below."
+        return redirect("/to-add")
 
     @app.route("/control", methods=["POST"])
     def control():
@@ -690,7 +787,7 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
             abort(404)
         finally:
             conn.close()
-        return render_template_string(EXPORT, nid=note_id, text=text)
+        return render_template_string(EXPORT, nid=note_id, text=text, back=_back())
 
     @app.route("/api/status")
     def api_status():

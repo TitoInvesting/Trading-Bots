@@ -301,7 +301,7 @@ class DashboardTests(Base):
         self.assertIn(b"Trend bot skips most signals", self.c.get("/").data)
         self.assertEqual(self.c.post(f"/improve/{nid}/export", data={"csrf": "bad"}).status_code, 400)
         r = self.c.post(f"/improve/{nid}/export", data={"csrf": csrf})
-        self.assertIn(b"IMPROVEMENT NOTE FOR CLAUDE", r.data)
+        self.assertIn(b"IMPROVEMENT NOTE FOR AI", r.data)
         self.assertNotIn(b"AIzaSy", r.data)                                          # secrets scrubbed
         self.assertEqual(imp.list_notes(self.conn, "sent_to_claude")[0]["id"], nid)
         self.c.post(f"/improve/{nid}/status", data={"csrf": csrf, "status": "done"})

@@ -2,9 +2,9 @@
 
 When a bot, the system or Tito thinks something should change (code, a strategy, data, cost,
 risk, a screen), it writes a note here. Notes never change anything by themselves. Tito reads
-them on the dashboard and, with the "Copy for Claude" button, sends one to Claude as one
+them on the dashboard and, with the "Copy for AI" button, sends one to an AI chat as one
 self-contained block of text. That text carries the note, the evidence rows it points to, and
-the recent decisions around it, so a fresh Claude session can pick it up cold.
+the recent decisions around it, so a fresh AI session can pick it up cold.
 
 Secrets are scrubbed from anything exported. Nothing here ever edits code or limits.
 """
@@ -74,7 +74,7 @@ def open_count(conn):
 
 
 def export_for_claude(conn, note_id, now=None, mark_sent=True):
-    """One self-contained text block for pasting into a Claude chat. Marks the note sent."""
+    """One self-contained text block for pasting into an AI chat. Marks the note sent."""
     row = conn.execute(
         "SELECT id, ts, source, account_id, area, severity, title, what_happened, suggested_change, "
         "evidence, status FROM improvement_notes_current WHERE id = ?", (note_id,)).fetchone()
@@ -83,11 +83,11 @@ def export_for_claude(conn, note_id, now=None, mark_sent=True):
     (nid, ts, source, acct, area, sev, title, what, suggestion, evidence, status) = row
     ev = json.loads(evidence) if evidence else {}
     lines = [
-        "IMPROVEMENT NOTE FOR CLAUDE (from Tito's trading bots app)",
+        "IMPROVEMENT NOTE FOR AI (from Tito's trading bots app)",
         "Rules: do not change code, limits or accounts without Tito's go-ahead. Explain in plain words.",
         "Hard limits (budget, loss limits, contract caps, pause) must stay in code, never in a model.",
         "",
-        f"Note #{nid} | {ts} | from: {source} | area: {area} | severity: {sev} | status: {status}",
+        f"Note #{nid} | {ts} | from: {source} | area: {area} | severity: {sev} | status: {'Sent to AI' if status == 'sent_to_claude' else status}",
         f"Account: {acct if acct is not None else 'whole system'}",
         f"Title: {title}",
         f"What happened: {what}",
@@ -115,5 +115,5 @@ def export_for_claude(conn, note_id, now=None, mark_sent=True):
         lines += [f"- {r[0]} {r[1]} [{r[2]}] {r[3] or ''}" for r in recent]
     text = scrub("\n".join(lines))
     if mark_sent and status == "open":
-        set_status(conn, nid, "sent_to_claude", "user", "copied for Claude", now=now)
+        set_status(conn, nid, "sent_to_claude", "user", "copied for AI", now=now)
     return text
