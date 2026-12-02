@@ -1,0 +1,1 @@
+- [Production storage choice](production-storage.md) — User selected Replit-managed PostgreSQL for production persistence.
