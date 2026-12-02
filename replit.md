@@ -41,7 +41,9 @@ The dashboard supports account and P&L views, pause/resume controls, decisions, 
 
 - Set `DASH_TOKEN` in Replit Secrets before signing in.
 - A real-data bars file is required before the runner starts. Synthetic/demo data is clearly labeled and is not market data.
-- This first setup runs the original Flask dashboard in preview. Do not publish until the production service is configured to run the Python app and the login secrets are in place.
+- Before first publication, confirm that production includes the verified PostgreSQL development data and has the login secrets in place. Schema publication is not a later data sync.
+- Production now uses the Gunicorn launcher with explicitly selected managed PostgreSQL; Preview still uses SQLite. These databases do not sync. See `source/ledger/PRODUCTION.md` under the paper-trading artifact for first-publication data and secret checks.
+- The Python ledger's PostgreSQL schema is derived by `postgres_schema.py`; apply schema changes in development and let Publish manage production. Do not push the unused empty shared Drizzle schema over its tables.
 
 ## Pointers
 

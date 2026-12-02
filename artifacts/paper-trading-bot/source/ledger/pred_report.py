@@ -39,6 +39,16 @@ def report_lines(conn, *, now=None):
 
 
 def report(path, *, now=None):
+    import postgres_storage
+    if postgres_storage.enabled():
+        import setup_paper
+        conn = setup_paper.init_db(path)
+        try:
+            conn.begin(read_only=True)
+            lines = report_lines(conn, now=now)
+            return [line.replace("No network calls made.", "No external market-data calls made.") for line in lines]
+        finally:
+            conn.close()
     if not os.path.isfile(path):
         return ["Shadow prediction research (paper only; no orders)",
                 "No ledger database found. No student predictions or venue Rule Sheets recorded.",

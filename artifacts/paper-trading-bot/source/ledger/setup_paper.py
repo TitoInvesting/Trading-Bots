@@ -11,6 +11,14 @@ NOW = lambda: lc.utc_now()
 
 def init_db(path):
     conn = lc.open_db(path)
+    if getattr(conn, "backend", None) == "postgres":
+        import postgres_storage
+        try:
+            postgres_storage.check_schema(conn)
+            return conn
+        except BaseException:
+            conn.close()
+            raise
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'accounts'").fetchone():
         with open(os.path.join(HERE, "ledger_schema.sql")) as f:
             conn.executescript(f.read())

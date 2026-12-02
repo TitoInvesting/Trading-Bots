@@ -45,7 +45,25 @@ def build_runner(conn, bars_by_inst, interval_note=""):
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
-    if cmd == "weekly-digest":
+    if cmd in ("storage-status", "sync-status", "db-push", "db-pull"):
+        import json
+        import postgres_storage
+        if not postgres_storage.enabled():
+            print("SQLite Preview mode. PostgreSQL is selected explicitly with LEDGER_BACKEND=postgres.")
+            if not os.environ.get("DATABASE_URL"):
+                print("DATABASE_URL is unset; no PostgreSQL connection attempted.")
+            print("Snapshot sync is not used; production writes directly to managed PostgreSQL.")
+            return
+        if cmd in ("db-push", "db-pull"):
+            print("Snapshot push/pull was replaced by direct PostgreSQL storage; no database was copied.")
+            return
+        conn = sp.init_db(DB)
+        if "--require-data" in argv and not conn.execute("SELECT 1 FROM accounts LIMIT 1").fetchone():
+            conn.close()
+            raise RuntimeError("No PostgreSQL accounts found; include the verified development data when publishing")
+        conn.close()
+        print(json.dumps(postgres_storage.status(DB), sort_keys=True))
+    elif cmd == "weekly-digest":
         import ops_tools
         root = os.environ.get("DATA_ROOT")
         print(ops_tools.weekly_digest_from_path(

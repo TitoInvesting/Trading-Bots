@@ -31,7 +31,7 @@ FROM fills f
 JOIN orders o   ON o.id = f.order_id
 JOIN accounts a ON a.id = o.account_id
 WHERE f.ts >= ? {mode_filter}
-GROUP BY o.id
+GROUP BY o.id, a.id
 ORDER BY first_fill_ts
 """
 

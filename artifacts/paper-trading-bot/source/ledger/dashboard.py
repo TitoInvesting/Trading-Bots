@@ -681,6 +681,12 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
     @app.route("/backup", methods=["POST"])
     def backup():
         guard(); check_csrf()
+        import postgres_storage
+        if postgres_storage.enabled():
+            session["msg"] = ("Production data is stored directly in managed PostgreSQL. "
+                              "Use Database → Production → Settings → Advanced for point-in-time recovery "
+                              "or scheduled backups. No local database copy was created.")
+            return redirect("/")
         try:
             res = bk.backup_everything(db_path, backup_dir, code_paths=[code_dir],
                                        extra_paths=[notes_dir] if os.path.isdir(notes_dir) else [])

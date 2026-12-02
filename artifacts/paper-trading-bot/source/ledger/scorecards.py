@@ -150,7 +150,7 @@ def _ruin_cents(conn, account_id):
     return int(row[0] / 100 * row[1]) if row else None
 
 
-def compute(conn, account_id=None):
+def compute(conn, account_id=None, *, register=True):
     """List of per-strategy, per-market results (no database writes except creating strategy rows)."""
     groups = {}
     for t in round_trips(conn, account_id):
@@ -158,8 +158,14 @@ def compute(conn, account_id=None):
         groups.setdefault((t["bot"], market), dict(pnls=[], account_id=t["account_id"]))["pnls"].append(t["pnl_cents"])
     out = []
     for (bot, market), g in sorted(groups.items()):
-        sid = ensure_strategy(conn, bot)
-        res = stats(g["pnls"], variants=variants_in_family(conn, sid), ruin_cents=_ruin_cents(conn, g["account_id"]))
+        if register:
+            sid = ensure_strategy(conn, bot)
+        else:
+            row = conn.execute("SELECT id FROM strategies WHERE name = ? AND IFNULL(variant_label,'') = '' "
+                               "ORDER BY id LIMIT 1", (bot,)).fetchone()
+            sid = row[0] if row else None
+        res = stats(g["pnls"], variants=variants_in_family(conn, sid) if sid else 1,
+                    ruin_cents=_ruin_cents(conn, g["account_id"]))
         out.append(dict(strategy=bot, strategy_id=sid, market=market, **res))
     return out
 

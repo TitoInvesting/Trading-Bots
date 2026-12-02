@@ -15,13 +15,8 @@ localPort = 19789
 run = "bash run.sh"
 
 [services.production]
-build = [ "pnpm", "--filter", "@workspace/paper-trading-bot", "run", "build" ]
-serve = "static"
-publicDir = "artifacts/paper-trading-bot/dist/public"
-
-[[services.production.rewrites]]
-from = "/*"
-to = "/index.html"
+build = [ "uv", "sync", "--frozen" ]
+run = [ "pnpm", "--filter", "@workspace/paper-trading-bot", "run", "serve:production" ]
 
 [services.env]
 PORT = "19789"

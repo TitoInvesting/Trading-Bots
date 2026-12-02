@@ -181,7 +181,8 @@ def _digest_text(conn, now, backup_dir):
         for aid, name in accounts:
             lines.append(f"Account: {imp.scrub(name)}")
             # compute may register strategy names; this connection is an isolated RAM snapshot.
-            lines.extend(scorecards.report_lines(scorecards.compute(conn, account_id=aid)))
+            lines.extend(scorecards.report_lines(scorecards.compute(
+                conn, account_id=aid, register=getattr(conn, "backend", None) != "postgres")))
         lines.append("")
     aggregate = predictions.calibration_stats(conn)
     lines += ["## Prediction students",
@@ -215,9 +216,16 @@ def generate_weekly_digest(conn, *, backup_dir=None, reports_dir=None, now=None,
     if conn.in_transaction:
         raise ValueError("commit or roll back the caller's pending transaction before generating a digest")
     instant = _utc(now)
-    with contextlib.closing(sqlite3.connect(":memory:")) as snapshot:
-        conn.backup(snapshot)
-        text, short = _digest_text(snapshot, instant, backup_dir)
+    if getattr(conn, "backend", None) == "postgres":
+        conn.begin(read_only=True)
+        try:
+            text, short = _digest_text(conn, instant, backup_dir)
+        finally:
+            conn.rollback()
+    else:
+        with contextlib.closing(sqlite3.connect(":memory:")) as snapshot:
+            conn.backup(snapshot)
+            text, short = _digest_text(snapshot, instant, backup_dir)
     if notify is not None:
         try:
             notify(dict(title="Weekly trading bots digest", severity="info", detail=short))
@@ -236,6 +244,10 @@ def generate_weekly_digest(conn, *, backup_dir=None, reports_dir=None, now=None,
 def weekly_digest_from_path(path, *, reports_dir=None, backup_dir=None, now=None):
     """CLI helper: missing/empty paths use an ephemeral empty ledger, never initialize disk."""
     import setup_paper
+    import postgres_storage
+    if postgres_storage.enabled():
+        with contextlib.closing(setup_paper.init_db(path)) as conn:
+            return generate_weekly_digest(conn, reports_dir=reports_dir, backup_dir=None, now=now)
     if os.path.isfile(path):
         uri = "file:" + urllib.parse.quote(os.path.abspath(path), safe="/") + "?mode=ro"
         with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
