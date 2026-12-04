@@ -442,7 +442,7 @@ class PullbackTests(DatabaseCase):
         fake_result = {p: dict(total_cents=0, n_trades=0) for p in backtest.PROFILES}
         fake_result["survives_pessimistic"] = False
         for suffix in ([], ["trend"], ["pullback"]):
-            with self.subTest(suffix=suffix), patch.object(md, "load_firstrate", return_value=(bars, 0)), \
+            with self.subTest(suffix=suffix), patch.object(md, "load_bars_auto", return_value=(bars, 0)), \
                     patch.object(backtest, "cost_stress", return_value=fake_result) as stress, \
                     patch("builtins.print"):
                 service.main(["service.py", "cost-stress", "offline.csv", "MNQ"] + suffix)

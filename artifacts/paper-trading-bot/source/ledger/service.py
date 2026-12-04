@@ -221,7 +221,7 @@ def main(argv):
         import lucid_rules as lr
         import market_data
         import prop_eval_sim as pes
-        bars, bad = market_data.load_firstrate(sys.argv[2], sys.argv[3])
+        bars, bad = market_data.load_bars_auto(sys.argv[2], sys.argv[3])
         trips = backtest.run_backtest(bars, dict(channel=20, exit_channel=10, atr_n=14, atr_mult=2.0))["trips"]
         s = lr.DAILY_SIZES[50_000]
         fee = int(round(float(sys.argv[4]) * 100)) if len(sys.argv) > 4 else None
@@ -235,7 +235,7 @@ def main(argv):
         # python3 service.py holdout FILE INSTRUMENT NAME   (ONE look per strategy name; every look raises the bar)
         import backtest
         import market_data
-        bars, bad = market_data.load_firstrate(sys.argv[2], sys.argv[3])
+        bars, bad = market_data.load_bars_auto(sys.argv[2], sys.argv[3])
         conn = sp.init_db(DB)
         try:
             res = backtest.holdout_test(conn, bars, dict(channel=20, exit_channel=10, atr_n=14, atr_mult=2.0), sys.argv[4])
@@ -249,7 +249,7 @@ def main(argv):
         if len(argv) not in (4, 5) or (len(argv) == 5 and argv[4] not in ("trend", "pullback")):
             sys.exit("usage: python3 service.py cost-stress FILE INSTRUMENT [trend|pullback]")
         strategy = argv[4] if len(argv) == 5 else "trend"
-        bars, bad = market_data.load_firstrate(argv[2], argv[3])
+        bars, bad = market_data.load_bars_auto(argv[2], argv[3])
         n = len(bars[argv[3]])
         print(f"{n} bars loaded, {bad} bad rows skipped")
         if strategy == "pullback":

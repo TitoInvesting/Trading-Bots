@@ -7,6 +7,8 @@ A bar is a dict: ts (ISO UTC 'YYYY-MM-DDTHH:MM:SSZ'), o, h, l, c.
 """
 import csv
 import random
+import re
+from contextlib import contextmanager, ExitStack
 from datetime import datetime, timedelta
 
 
@@ -86,6 +88,74 @@ def load_firstrate(path, instrument, tz="America/New_York"):
             bars.append(dict(ts=t.strftime("%Y-%m-%dT%H:%M:%SZ"), o=o, h=h, l=l, c=c))
     bars.sort(key=lambda b: b["ts"])
     return {instrument: bars}, bad
+
+
+@contextmanager
+def _export_text(path):
+    """Stream an export (or first non-directory ZIP member), without extracting files."""
+    import io
+    import zipfile
+    with ExitStack() as stack:
+        if str(path).lower().endswith(".zip"):
+            archive = stack.enter_context(zipfile.ZipFile(path))
+            member = next((n for n in archive.namelist() if not n.endswith("/")), None)
+            if member is None:
+                raise ValueError("export ZIP contains no files")
+            raw = stack.enter_context(archive.open(member))
+            text = stack.enter_context(io.TextIOWrapper(raw, encoding="utf-8-sig", newline=""))
+        else:
+            text = stack.enter_context(open(path, encoding="utf-8-sig", newline=""))
+        yield text
+
+
+def load_ninjatrader(path, instrument, tz="UTC"):
+    """NT8 OHLC exports: YYYYMMDD HHMMSS[ fffffff];open;high;low;close[;volume].
+
+    Commas are also accepted. Subseconds are discarded; source times use tz.
+    Headers/malformed rows are counted, blank lines ignored. No orders are sent.
+    """
+    import math
+    from zoneinfo import ZoneInfo
+    source, utc = ZoneInfo(tz), ZoneInfo("UTC")
+    bars, bad = [], 0
+    with _export_text(path) as text:
+        for line in text:
+            if not line.strip():
+                continue
+            try:
+                row = next(csv.reader([line], delimiter=";" if ";" in line else ","))
+                if len(row) < 5 or not re.fullmatch(r"\d{8} \d{6}(?: \d{1,9})?", row[0].strip()):
+                    raise ValueError("invalid export row")
+                stamp = datetime.strptime(row[0].strip()[:15], "%Y%m%d %H%M%S")
+                stamp = stamp.replace(tzinfo=source).astimezone(utc)
+                prices = [float(value) for value in row[1:5]]
+                if not all(math.isfinite(price) for price in prices):
+                    raise ValueError("non-finite price")
+            except (csv.Error, ValueError, OverflowError):
+                bad += 1
+                continue
+            bars.append(dict(ts=stamp.strftime("%Y-%m-%dT%H:%M:%SZ"), **dict(zip(("o", "h", "l", "c"), prices))))
+    bars.sort(key=lambda b: b["ts"])
+    return {instrument: bars}, bad
+
+
+def load_bars_auto(path, instrument):
+    """Skip headers while identifying NT8 exports; retain FirstRate's Eastern default."""
+    ninja = False
+    with _export_text(path) as text:
+        for line in text:
+            if not line.strip():
+                continue
+            try:
+                first = next(csv.reader([line], delimiter=";" if ";" in line else ","))[0].strip()
+            except (csv.Error, IndexError):
+                continue
+            if ";" in line or re.fullmatch(r"\d{8} \d{6}(?: \d{1,9})?", first):
+                ninja = True
+                break
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2}:\d{2})?", first):
+                break
+    return load_ninjatrader(path, instrument) if ninja else load_firstrate(path, instrument)
 
 
 def synthetic_bars(n, start_price=20000.0, drift=0.0, vol=0.002, seed=1, start="2026-11-02T14:30:00Z", step_minutes=5):

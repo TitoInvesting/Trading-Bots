@@ -14,7 +14,7 @@ import os
 import secrets
 
 from markupsafe import escape
-from flask import Flask, abort, jsonify, redirect, render_template_string, request, session, url_for
+from flask import Flask, abort, current_app, jsonify, redirect, render_template_string, request, session, url_for
 
 import backup_ledger as bk
 import expansion
@@ -31,6 +31,7 @@ import runner as rn
 import scorecards as sc
 import predictions
 import pred_venues
+import ninjatrader_bridge
 import to_add
 from to_add_view import TEMPLATE as TO_ADD
 from predictions_view import TEMPLATE as PREDICTIONS
@@ -323,12 +324,16 @@ def _back():
 
 
 def _after_write():
-    """Confirm a committed advisory record; native SQL needs no snapshot synchronization."""
-    session["msg"] = "Shadow prediction record saved. No bet was placed."
+    """Optional commit notification; native SQL needs no snapshot synchronization."""
+    sync_fn = current_app.config.get("WRITE_SYNC_FN")
+    if sync_fn is not None:
+        sync_fn()
+    if request.path.startswith("/predictions/"):
+        session["msg"] = "Shadow prediction record saved. No bet was placed."
 
 
 def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, backup_dir=None, code_dir=None, totp_secret=None,
-               poly_fetcher=None):
+               poly_fetcher=None, nt_bridge_token=None, sync_fn=None):
     token = token or os.environ.get("DASH_TOKEN")
     secret = secret or os.environ.get("DASH_SECRET")
     if not token or not secret:
@@ -337,6 +342,8 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
     code_dir = code_dir or os.path.dirname(os.path.abspath(__file__))
     app = Flask(__name__)
     app.secret_key = secret
+    app.config["WRITE_SYNC_FN"] = sync_fn
+    nt_bridge_token = nt_bridge_token if nt_bridge_token is not None else os.environ.get("NT_BRIDGE_TOKEN")
     app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict",
                       SESSION_COOKIE_SECURE=(os.environ.get("DASH_SECURE_COOKIE") == "1"))
     app.jinja_env.filters["la"] = _to_la
@@ -355,6 +362,31 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
     def check_csrf():
         if not hmac.compare_digest(request.form.get("csrf", ""), session.get("csrf", "x")):
             abort(400)
+
+    @app.route("/api/ninjatrader/bar", methods=["POST"])
+    def ninjatrader_bar():
+        if not nt_bridge_token:
+            return jsonify(error="NinjaTrader bridge disabled (set NT_BRIDGE_TOKEN)"), 503
+        authorization = request.headers.get("Authorization", "")
+        expected = "Bearer " + nt_bridge_token
+        if not hmac.compare_digest(authorization.encode("utf-8"), expected.encode("utf-8")):
+            return jsonify(error="Invalid NinjaTrader bridge token"), 401
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify(error="Expected a JSON object"), 400
+        conn = db()
+        try:
+            result = ninjatrader_bridge.process_bar(conn, payload, notes_dir=notes_dir)
+        except PermissionError as exc:
+            return jsonify(error=str(exc)), 403
+        except LookupError as exc:
+            return jsonify(error=str(exc)), 404
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        finally:
+            conn.close()
+        _after_write()
+        return jsonify(result)
 
     @app.errorhandler(401)
     def _401(_):
