@@ -13,6 +13,7 @@ import os
 import instruments as ins
 import knowledge as kn
 import paper_broker as pb
+import fractional_sizing
 
 
 def _atr(bars, n):
@@ -63,6 +64,7 @@ class TrendBot:
             return None
         uid = f"{self.name}-{account_id}-{self.instrument}-{cur['ts']}-{action}"
         spec = ins.spec(self.instrument)
+        fractional = None
         qty = abs(net)
         if action == "enter":
             atr = _atr(hist, self.atr_n)
@@ -76,8 +78,15 @@ class TrendBot:
                               "signal skipped: zero volatility (ATR is 0); no valid stop can be set"))
                 conn.commit()
                 return None
-            qty = min(math.floor(bal * risk_pct / 100 * 0.9 / per_contract), cap)   # 10% below the breaker's limit
-            if qty < 1:
+            if spec.get("fractional"):
+                fractional = fractional_sizing.entry_size(
+                    conn, account_id, self.name, self.instrument, cur, stop, spec, risk_pct, cap, bal, side)
+                if fractional is None:
+                    return None
+                qty, stop, per_contract = fractional["quantity"], fractional["stop"], fractional["per_unit"]
+            else:
+                qty = min(math.floor(bal * risk_pct / 100 * 0.9 / per_contract), cap)   # 10% below the breaker's limit
+            if qty < spec.get("step", 1):
                 conn.execute("INSERT INTO log_events (ts, account_id, actor, kind, reasoning, detail) VALUES (?,?,?,?,?,?)",
                              (cur["ts"], account_id, self.name, "no_trade",
                               "signal skipped: one contract risks more than the per-trade limit",
@@ -96,8 +105,9 @@ class TrendBot:
                         margin_per_unit_cents=0, risk_cents=0,
                         reasoning=f"exit: close crossed {self.exit_channel}-bar channel.{tag}")
         return dict(order_uid=uid, account_id=account_id, proposed_by=self.name, instrument=self.instrument,
-                    side=side, quantity=qty, entry_price=cur["c"], stop_price=round(stop, 2), leverage=None,
-                    margin_per_unit_cents=spec["margin_cents"], risk_cents=int(round(qty * per_contract)),
+                    side=side, quantity=qty, entry_price=cur["c"], stop_price=stop if fractional else round(stop, 2), leverage=None,
+                    margin_per_unit_cents=fractional["margin"] if fractional else spec["margin_cents"],
+                    risk_cents=math.ceil(qty * per_contract) if fractional else int(round(qty * per_contract)),
                     reasoning=f"entry: close broke {self.channel}-bar channel; stop {self.atr_mult} ATR.{tag}")
 
 
@@ -147,6 +157,7 @@ class PullbackBot(TrendBot):
         uid = f"{self.name}-{account_id}-{self.instrument}-{cur['ts']}-{action}"
         qty = abs(net)
         spec = ins.spec(self.instrument)
+        fractional = None
         if action == "enter":
             stop_dist = self.stop_atr_mult * atr
             per_contract = stop_dist * spec["point_value"] * 100 + 2 * spec["fee_cents"]
@@ -157,8 +168,16 @@ class PullbackBot(TrendBot):
                 conn.commit()
                 return None
             risk_pct, cap, bal = self._limits(conn, account_id)
-            qty = min(math.floor(bal * risk_pct / 100 * 0.9 / per_contract), cap)
-            if qty < 1:
+            stop = cur["c"] - stop_dist if side == "buy" else cur["c"] + stop_dist
+            if spec.get("fractional"):
+                fractional = fractional_sizing.entry_size(
+                    conn, account_id, self.name, self.instrument, cur, stop, spec, risk_pct, cap, bal, side)
+                if fractional is None:
+                    return None
+                qty, stop, per_contract = fractional["quantity"], fractional["stop"], fractional["per_unit"]
+            else:
+                qty = min(math.floor(bal * risk_pct / 100 * 0.9 / per_contract), cap)
+            if qty < spec.get("step", 1):
                 conn.execute("INSERT INTO log_events (ts, account_id, actor, kind, reasoning, detail) VALUES (?,?,?,?,?,?)",
                              (cur["ts"], account_id, self.name, "no_trade",
                               "signal skipped: one contract risks more than the per-trade limit",
@@ -167,7 +186,6 @@ class PullbackBot(TrendBot):
                                               risk_budget_cents=int(bal * risk_pct / 100)))))
                 conn.commit()
                 return None
-            stop = cur["c"] - stop_dist if side == "buy" else cur["c"] + stop_dist
         note_ids = []
         if notes_dir and os.path.isdir(notes_dir):
             _, note_ids = kn.notes_for_prompt(conn, notes_dir, self.agent, account_id=account_id,
@@ -179,6 +197,7 @@ class PullbackBot(TrendBot):
                         margin_per_unit_cents=0, risk_cents=0,
                         reasoning=f"exit: close reverted through fast EMA.{tag}")
         return dict(order_uid=uid, account_id=account_id, proposed_by=self.name, instrument=self.instrument,
-                    side=side, quantity=qty, entry_price=cur["c"], stop_price=round(stop, 2), leverage=None,
-                    margin_per_unit_cents=spec["margin_cents"], risk_cents=int(round(qty * per_contract)),
+                    side=side, quantity=qty, entry_price=cur["c"], stop_price=stop if fractional else round(stop, 2), leverage=None,
+                    margin_per_unit_cents=fractional["margin"] if fractional else spec["margin_cents"],
+                    risk_cents=math.ceil(qty * per_contract) if fractional else int(round(qty * per_contract)),
                     reasoning=f"entry: EMA trend pullback; stop {self.stop_atr_mult} ATR.{tag}")

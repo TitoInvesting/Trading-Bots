@@ -62,7 +62,7 @@ class GeminiTests(DatabaseCase):
         self.assertEqual({k.lower(): v for k, v in req.header_items()}["x-goog-api-key"], "offline-test-key")
         body = json.loads(req.data)
         self.assertEqual(body["contents"][0]["parts"][0]["text"], "review this")
-        self.assertEqual(body["generationConfig"]["maxOutputTokens"], 200)
+        self.assertEqual(body["generationConfig"]["maxOutputTokens"], 512)
         self.assertEqual(client.provider, "gemini")
         self.assertEqual(client.prices["price_in_cents_per_mtok"], 0)
 

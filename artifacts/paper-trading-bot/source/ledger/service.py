@@ -1,5 +1,7 @@
 """Entry points (2026-11-16).   python3 service.py init | runner | dashboard | check | demo | backtest FILE | backtest-demo | audit | expansion [FIRM] | cost-stress FILE INST [trend|pullback] | holdout FILE INST NAME | spend [plan|cost] | prompts [list|register|promote] | eval-sim FILE INST | lucid-account NAME SIZE INST=N CHECKED_ON | ntfy-test | official-calendar | pred-report | weekly-digest
 Config comes from environment variables (put secrets in the host's secrets manager, never in files):
+  Paper setup: init-crypto | init-forex [PAIRS_COMMA_SEP]
+  Read-only data: fetch-crypto [TIMEFRAME] [LIMIT] | fetch-forex [PAIRS_COMMA_SEP] [GRANULARITY] [COUNT]
   LEDGER_DB (default ./ledger.db)  NOTES_DIR (default ./research_notes)  HEARTBEAT (default ./heartbeat.json)
   BARS_CSV (csv: instrument,ts,o,h,l,c)  RUN_INTERVAL seconds (default 60)  DASH_TOKEN  DASH_SECRET  DASH_TOTP_SECRET (two-step login; make one with: totp-new)  PORT
 Without BARS_CSV the runner refuses to start: there is no live data feed yet, and synthetic bars must not be
@@ -45,7 +47,39 @@ def build_runner(conn, bars_by_inst, interval_note=""):
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
-    if cmd in ("storage-status", "sync-status", "db-push", "db-pull"):
+    if cmd in ("init-crypto", "init-forex"):
+        name = "crypto-paper" if cmd == "init-crypto" else "forex-paper"
+        pairs = tuple(argv[2].split(",")) if len(argv) > 2 else ("EUR_USD",)
+        conn = sp.init_db(DB)
+        try:
+            existing = conn.execute("SELECT id,market,mode FROM accounts WHERE name=?", (name,)).fetchone()
+            if existing:
+                if existing[2] != "paper" or existing[1] != ("crypto" if cmd == "init-crypto" else "forex"):
+                    raise ValueError("existing account does not match the requested paper market")
+                print(name, "already exists, id", existing[0], "(paper only; unchanged)")
+            else:
+                account = (sp.create_crypto_paper_account(conn) if cmd == "init-crypto"
+                           else sp.create_forex_paper_account(conn, pairs=pairs))
+                print("created", name, "id", account, "with $1,000 simulated funds; no external orders")
+        finally:
+            conn.close()
+    elif cmd in ("fetch-crypto", "fetch-forex"):
+        import data_health
+        import live_feeds
+        if cmd == "fetch-crypto":
+            bars = live_feeds.fetch_alpaca_crypto_bars(
+                ("BTC/USD", "ETH/USD", "DOGE/USD", "SOL/USD"),
+                timeframe=argv[2] if len(argv) > 2 else "1Hour", limit=int(argv[3]) if len(argv) > 3 else 100)
+        else:
+            bars = live_feeds.fetch_oanda_forex_bars(
+                argv[2].split(",") if len(argv) > 2 else ("EUR_USD",),
+                granularity=argv[3] if len(argv) > 3 else "H1", count=int(argv[4]) if len(argv) > 4 else 100)
+        for instrument, series in bars.items():
+            health = data_health.check_bars(series)
+            print(f"{instrument}: {len(series)} bars; latest close {series[-1]['c'] if series else 'none'}; "
+                  f"health={'ok' if health['ok'] else 'FAILED'}")
+        print("Read-only market data. Zero orders placed.")
+    elif cmd in ("storage-status", "sync-status", "db-push", "db-pull"):
         import json
         import postgres_storage
         if not postgres_storage.enabled():

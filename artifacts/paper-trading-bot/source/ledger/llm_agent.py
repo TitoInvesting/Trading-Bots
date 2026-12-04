@@ -20,6 +20,8 @@ import math
 import os
 import re
 import urllib.request
+import urllib.error
+import urllib.parse
 from datetime import datetime, timezone
 
 import alerts
@@ -53,6 +55,7 @@ class AnthropicClient:
 class GeminiClient:
     """Standard-library REST adapter. Model availability and prices must be owner-verified."""
     provider = "gemini"
+    min_output_tokens = 512
 
     def __init__(self, model="gemini-4-hydrogen", api_key=None, api_key_env="GEMINI_FREE_API_KEY",
                  tier="hydrogen-free", prices=None, opener=None):
@@ -74,7 +77,7 @@ class GeminiClient:
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
             raise ValueError("max_tokens must be a positive integer")
         payload = dict(contents=[dict(role="user", parts=[dict(text=prompt)])],
-                       generationConfig=dict(maxOutputTokens=max_tokens))
+                       generationConfig=dict(maxOutputTokens=max(int(max_tokens), 512)))
         req = urllib.request.Request(
             f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
             data=json.dumps(payload).encode("utf-8"),
@@ -82,13 +85,38 @@ class GeminiClient:
         try:
             with self._opener(req, timeout=30) as response:
                 result = json.load(response)
-            text = result["candidates"][0]["content"]["parts"][0]["text"]
+            parts = result["candidates"][0]["content"]["parts"]
+            final = [p["text"] for p in parts if isinstance(p, dict)
+                     and isinstance(p.get("text"), str) and not p.get("thought")]
+            if not final:
+                final = [p["text"] for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str)]
+            text = "".join(final)
             usage = result["usageMetadata"]
             tin, tout = usage["promptTokenCount"], usage["candidatesTokenCount"]
+            thoughts = usage.get("thoughtsTokenCount", 0)
+            if any(isinstance(n, bool) or not isinstance(n, int) or n < 0 for n in (tin, tout, thoughts)):
+                raise ValueError("invalid thinking-token count")
+            tout += thoughts  # reported thinking tokens are also billable output
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("missing model text")
             if any(isinstance(n, bool) or not isinstance(n, int) or n < 0 for n in (tin, tout)):
                 raise ValueError("invalid token counts")
+        except urllib.error.HTTPError as error:
+            import improvement_notes
+            try:
+                snippet = error.read(4096).decode("utf-8", errors="replace")
+                # Redact the actual active key as well as common credential patterns,
+                # before truncation (which could otherwise leave a partial key).
+                for value in (key, urllib.parse.quote(key, safe="")):
+                    snippet = snippet.replace(value, "[removed]")
+                snippet = improvement_notes.scrub(snippet)
+                # Do not echo a truncated credential at the body-read boundary.
+                snippet = " ".join(snippet.split())[:240].rsplit(" ", 1)[0]
+            except Exception:
+                snippet = "error details unavailable"
+            finally:
+                error.close()
+            raise RuntimeError(f"Gemini HTTP {error.code}: {snippet or 'request rejected'}") from None
         except Exception:
             # Never propagate provider bodies, headers or key-bearing transport diagnostics.
             raise RuntimeError("Gemini request failed or returned an unusable response") from None
@@ -98,6 +126,11 @@ class GeminiClient:
 class TieredGeminiClient:
     """Opt-in paid review with free fallback. Spend is read from the durable review log."""
     provider = "gemini-tiered"
+
+    @property
+    def min_output_tokens(self):
+        return max((_output_budget(client, 0)
+                    for client in self.free_clients + ([self.paid_client] if self.paid_client else [])), default=0)
 
     def __init__(self, conn, *, paid_client=None, free_clients=None, monthly_paid_cap_cents=900, notify=None):
         if (isinstance(monthly_paid_cap_cents, bool) or not isinstance(monthly_paid_cap_cents, int)
@@ -149,7 +182,7 @@ class TieredGeminiClient:
         if complexity == "complex" and self.paid_client is not None:
             try:
                 spend = self._paid_spend()
-                reserve = _cost(self.paid_client.prices, len(prompt) / 3, max_tokens)
+                reserve = _cost(self.paid_client.prices, len(prompt) / 3, _output_budget(self.paid_client, max_tokens))
                 if spend < self.monthly_paid_cap_cents and spend + reserve <= self.monthly_paid_cap_cents:
                     return self._complete_with(self.paid_client, prompt, max_tokens)
             except Exception:
@@ -181,6 +214,11 @@ def make_client(provider=None, **kw):
     if name not in PROVIDERS:
         raise ValueError(f"unknown LLM_PROVIDER '{name}' (known: {', '.join(sorted(PROVIDERS))})")
     return PROVIDERS[name](**kw)
+
+
+def _output_budget(client, requested):
+    minimum = getattr(client, "min_output_tokens", 0)
+    return max(requested, minimum if isinstance(minimum, int) and not isinstance(minimum, bool) else 0)
 
 
 def _cost(cfg, tin, tout):
@@ -270,7 +308,7 @@ class LLMReviewBot:
         import prompt_versions as pv
         prod = pv.production(conn, PROMPT_NAME)          # a tested, promoted version if one exists, else the built-in text
         prompt = self._prompt(p, hist, notes_text, header=prod[1] if prod else None)
-        worst = _cost(self.cfg, len(prompt) / 3, self.cfg["max_output_tokens"])   # ~3 chars per token, pessimistic
+        worst = _cost(self.cfg, len(prompt) / 3, _output_budget(self.client, self.cfg["max_output_tokens"]))   # ~3 chars per token, pessimistic
         if worst > self.cfg["per_decision_cents"]:
             return skip("worst-case cost above the per-decision cap", worst_cents=round(worst, 3))
         if spent_today_cents(conn) + worst > self.cfg["per_day_cents"]:
@@ -297,9 +335,19 @@ class LLMReviewBot:
         action, factor, reason = r
         if action == "skip":
             return skip(f"model said skip: {reason}", order_uid=p["order_uid"])
-        qty = math.floor(p["quantity"] * factor)
-        if qty < 1:
+        import instruments
+        spec = instruments.SPECS.get(self.instrument, {})
+        step = spec.get("step", 1) if spec.get("fractional") else 1
+        if spec.get("fractional"):
+            from decimal import Decimal, ROUND_FLOOR
+            unit = Decimal(str(step))
+            qty = float((Decimal(str(p["quantity"])) * Decimal(str(factor)) / unit).to_integral_value(
+                rounding=ROUND_FLOOR) * unit)
+        else:
+            qty = math.floor(p["quantity"] * factor)
+        if qty < step:
             return skip(f"model shrank the entry to zero: {reason}", order_uid=p["order_uid"])
         per = p["risk_cents"] / p["quantity"]
-        return dict(p, quantity=qty, risk_cents=int(round(per * qty)),
+        risk = min(p["risk_cents"], math.ceil(per * qty)) if spec.get("fractional") else int(round(per * qty))
+        return dict(p, quantity=qty, risk_cents=risk,
                     reasoning=f"{p['reasoning']} | model review: take x{factor:.2f}. {reason}")

@@ -63,7 +63,8 @@ def execute(conn, order_id, price, now):
     net, avg = position_state(conn, acct, inst)
     _, _, points = _apply(net, avg, qty if side == "buy" else -qty, price)
     realized = int(round(points * spec["point_value"] * 100))
-    fee = int(round(spec["fee_cents"] * qty))
+    fee = (int(round(abs(price * qty) * spec["point_value"] * spec["fee_bps"] / 100.0))
+           if spec.get("fee_bps", 0) > 0 else int(round(spec["fee_cents"] * qty)))
     conn.execute("INSERT INTO fills (order_id, ts, quantity, price, fee_cents) VALUES (?,?,?,?,?)",
                  (order_id, now, qty, price, fee))
     conn.commit()
