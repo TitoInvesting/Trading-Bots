@@ -8,7 +8,7 @@ router = "path"
 
 [[services]]
 name = "web"
-paths = [ "/" ]
+paths = [ "/", "/api/ninjatrader/bar" ]
 localPort = 19789
 
 [services.development]
