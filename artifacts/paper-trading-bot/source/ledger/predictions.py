@@ -138,6 +138,31 @@ def resolve_event(conn, *, event_id, platform, winning_outcome, official_value=N
                             winning_outcome=winning_outcome, official_value=official_value), now)
 
 
+def list_predictions(conn, *, student=None, action=None):
+    """Read forecasts newest-first, with the latest append-only resolution and current rules."""
+    if action not in (None, "", "bet", "pass"):
+        raise ValueError("action must be bet or pass")
+    records = [(row_id, ts, json.loads(detail)) for row_id, ts, detail in conn.execute(
+        "SELECT id, ts, detail FROM log_events WHERE actor='predictions' ORDER BY id DESC")]
+    resolutions, statuses, result = {}, {}, []
+    for _, _, record in records:
+        if record.get("record_type") == "resolution":
+            resolutions.setdefault((record["event_id"], record["platform"]), record)
+    for row_id, ts, record in records:
+        if record.get("record_type") != "prediction":
+            continue
+        if (student and record["student"] != student) or (action and record["action"] != action):
+            continue
+        key = (record["platform"], record["market_type"])
+        if key not in statuses:
+            statuses[key] = rules_status(conn, *key)
+        resolved = resolutions.get((record["event_id"], record["platform"]))
+        status = ("Won" if record["outcome_label"] == resolved["winning_outcome"] else "Lost") if resolved else "Pending"
+        edge = None if record["prob"] is None else record["prob"] - (record["market_ask"] + record["fee_est"])
+        result.append(dict(record, id=row_id, ts=ts, status=status, rule_status=statuses[key], net_edge=edge))
+    return sorted(result, key=lambda r: (r["ts"], r["id"]), reverse=True)
+
+
 def calibration_stats(conn, student=None):
     records = list(_records(conn, "predictions"))
     # Later append-only resolution records supersede earlier ones for the same venue/event.

@@ -30,8 +30,10 @@ import ledger_chain as lc
 import runner as rn
 import scorecards as sc
 import predictions
+import pred_venues
 import to_add
 from to_add_view import TEMPLATE as TO_ADD
+from predictions_view import TEMPLATE as PREDICTIONS
 
 EXPORT = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Copy for AI</title><body style="font:15px system-ui;max-width:900px;margin:0 auto;padding:20px 12px;background:#0E1116;color:#E8ECF1">
 <h2>{{ 'To-Add item' if item_export else 'Note' }} #{{ nid }} ready to copy</h2><p>Paste this into an AI chat. {{ 'Copying does not change checklist status.' if item_export else 'It marks the note as sent.' }}</p>
@@ -302,7 +304,7 @@ def _last_backup(folder):
         return None
 
 
-_PAGES = (("/", "Home"), ("/decisions", "Decisions"), ("/scorecards", "Scorecards"), ("/improvements", "Improvements"), ("/to-add", "To-Add"), ("/share", "Your share"))
+_PAGES = (("/", "Home"), ("/decisions", "Decisions"), ("/scorecards", "Scorecards"), ("/predictions", "Predictions"), ("/improvements", "Improvements"), ("/to-add", "To-Add"), ("/share", "Your share"))
 
 
 def _nav_html(path, accounts):
@@ -320,7 +322,13 @@ def _back():
     return request.form.get("next") if request.form.get("next") in ("/", "/to-add", "/improvements") else "/"
 
 
-def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, backup_dir=None, code_dir=None, totp_secret=None):
+def _after_write():
+    """Confirm a committed advisory record; native SQL needs no snapshot synchronization."""
+    session["msg"] = "Shadow prediction record saved. No bet was placed."
+
+
+def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, backup_dir=None, code_dir=None, totp_secret=None,
+               poly_fetcher=None):
     token = token or os.environ.get("DASH_TOKEN")
     secret = secret or os.environ.get("DASH_SECRET")
     if not token or not secret:
@@ -554,6 +562,103 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
         return render_template_string(IMPROVEMENTS, groups=groups, total=len(notes), statuses=statuses, sel_status=sel_status,
                                       sel_area=sel_area, areas=imp.AREAS, severities=imp.SEVERITIES, live_names=live_names,
                                       msg=session.pop("msg", None), csrf=session.get("csrf"))
+
+    @app.route("/predictions")
+    def predictions_page():
+        guard()
+        student = request.args.get("student", "")
+        action = request.args.get("action", "")
+        if action not in ("", "bet", "pass"):
+            abort(400)
+        conn = db()
+        try:
+            all_rows = predictions.list_predictions(conn)
+            students = sorted({r["student"] for r in all_rows})
+            rows = [r for r in all_rows if (not student or r["student"] == student)
+                    and (not action or r["action"] == action)]
+            overall = predictions.calibration_stats(conn)
+            calibration = [dict(student=name, **predictions.calibration_stats(conn, student=name))
+                           for name in students if not student or name == student]
+        finally:
+            conn.close()
+        return render_template_string(
+            PREDICTIONS, style=_STYLE, rows=rows, students=students, calibration=calibration, overall=overall,
+            selected_student=student, selected_action=action, csrf=session.get("csrf"),
+            msg=session.pop("msg", None), poly_scan=session.get("poly_scan"),
+            poly_scan_at=session.get("poly_scan_at"))
+
+    @app.route("/predictions/log", methods=["POST"])
+    def predictions_log():
+        guard(); check_csrf()
+        conn = db()
+        try:
+            fields = {key: imp.scrub(request.form.get(key, "").strip())
+                      for key in ("event_id", "student", "platform", "market_type", "outcome_label", "reasoning")}
+            probability = request.form.get("prob", "").strip()
+            cap = request.form.get("max_event_stake_cents", "").strip()
+            predictions.log_prediction(
+                conn, **fields, prob=float(probability) if probability else None,
+                market_ask=float(request.form.get("market_ask", "")),
+                fee_est=float(request.form.get("fee_est", "0")),
+                action=request.form.get("action", "bet"), stake_cents=int(request.form.get("stake_cents", "0")),
+                max_event_stake_cents=int(cap) if cap else None)
+            _after_write()
+        except ValueError as exc:
+            session["msg"] = "Prediction not saved: " + imp.scrub(str(exc))[:300]
+        finally:
+            conn.close()
+        return redirect("/predictions")
+
+    @app.route("/predictions/resolve", methods=["POST"])
+    def predictions_resolve():
+        guard(); check_csrf()
+        conn = db()
+        try:
+            fields = {key: imp.scrub(request.form.get(key, "").strip())
+                      for key in ("event_id", "platform", "winning_outcome")}
+            official = imp.scrub(request.form.get("official_value", "").strip()) or None
+            predictions.resolve_event(conn, **fields, official_value=official)
+            _after_write()
+        except ValueError as exc:
+            session["msg"] = "Resolution not saved: " + imp.scrub(str(exc))[:300]
+        finally:
+            conn.close()
+        return redirect("/predictions")
+
+    @app.route("/predictions/scan-polymarket", methods=["POST"])
+    def predictions_scan_polymarket():
+        guard(); check_csrf()
+        try:
+            markets = (poly_fetcher or pred_venues.fetch_polymarket_markets)(us=True)
+            if not isinstance(markets, list):
+                raise ValueError("invalid market list")
+            scanned_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            scan = []
+            serializer = app.session_interface.get_signing_serializer(app)
+            for market in markets[:15]:
+                if not isinstance(market, dict):
+                    raise ValueError("invalid market")
+                close = market.get("close_time")
+                try:
+                    instant = datetime.fromisoformat(close.replace("Z", "+00:00"))
+                    close = instant.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if instant.tzinfo else None
+                except (AttributeError, TypeError, ValueError, OverflowError):
+                    close = None
+                row = dict(ticker=str(market.get("ticker") or "")[:80],
+                           title=str(market.get("title") or "Untitled market")[:180], close_time=close,
+                           yes_ask=pred_venues.parse_price(market.get("yes_ask")),
+                           no_ask=pred_venues.parse_price(market.get("no_ask")))
+                # Signed-cookie sessions are bounded: keep at most 15, fewer if needed.
+                trial = dict(session, poly_scan=scan + [row], poly_scan_at=scanned_at,
+                             msg="Read-only Polymarket US scan saved. No bet was placed.")
+                if len(serializer.dumps(trial).encode("utf-8")) > 3500:
+                    break
+                scan.append(row)
+            session.update(poly_scan=scan, poly_scan_at=scanned_at,
+                           msg="Read-only Polymarket US scan saved. No bet was placed.")
+        except Exception:
+            session["msg"] = "Polymarket US scan unavailable. Please try again later. No bet was placed."
+        return redirect("/predictions")
 
     @app.route("/to-add")
     def to_add_page():
