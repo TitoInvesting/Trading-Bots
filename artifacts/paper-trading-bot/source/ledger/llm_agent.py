@@ -58,13 +58,14 @@ class GeminiClient:
     min_output_tokens = 512
 
     def __init__(self, model="gemini-4-hydrogen", api_key=None, api_key_env="GEMINI_FREE_API_KEY",
-                 tier="hydrogen-free", prices=None, opener=None):
+                 tier="hydrogen-free", prices=None, opener=None, timeout=60):
         if not re.fullmatch(r"[A-Za-z0-9._-]+", model):
             raise ValueError("invalid Gemini model identifier")
         self.model, self.tier = model, tier
         self._key = api_key
         self._key_env = api_key_env
         self._opener = opener or urllib.request.urlopen
+        self.timeout = timeout
         defaults = (dict(price_in_cents_per_mtok=300, price_out_cents_per_mtok=1500)
                     if model == "gemini-4-neon" else
                     dict(price_in_cents_per_mtok=0, price_out_cents_per_mtok=0))
@@ -83,7 +84,7 @@ class GeminiClient:
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json", "x-goog-api-key": key}, method="POST")
         try:
-            with self._opener(req, timeout=30) as response:
+            with self._opener(req, timeout=self.timeout) as response:
                 result = json.load(response)
             parts = result["candidates"][0]["content"]["parts"]
             final = [p["text"] for p in parts if isinstance(p, dict)

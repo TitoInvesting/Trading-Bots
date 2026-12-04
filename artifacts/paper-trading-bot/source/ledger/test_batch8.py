@@ -50,6 +50,18 @@ class GeminiTests(unittest.TestCase):
             usageMetadata=dict(promptTokenCount=10, candidatesTokenCount=20))))
         return llm_agent.GeminiClient(api_key="offline-gemini-test", opener=opener), opener
 
+    def test_timeout_defaults_to_sixty_seconds_and_is_forwarded(self):
+        client, opener = self.client([dict(text=ANSWER)])
+        self.assertEqual(client.timeout, 60)
+        client.complete("test", 300)
+        self.assertEqual(opener.call_args.kwargs["timeout"], 60)
+
+    def test_custom_timeout_is_forwarded(self):
+        _, opener = self.client([dict(text=ANSWER)])
+        client = llm_agent.GeminiClient(api_key="offline-gemini-test", opener=opener, timeout=90)
+        client.complete("test", 300)
+        self.assertEqual(opener.call_args.kwargs["timeout"], 90)
+
     def test_output_budget_minimum_and_larger_requests(self):
         for requested, expected in ((1, 512), (300, 512), (512, 512), (1024, 1024)):
             client, opener = self.client([dict(text=ANSWER)])
@@ -115,6 +127,22 @@ class FeedTests(unittest.TestCase):
             self.assertEqual(len(urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)["symbols"]), 1)
         self.assertEqual(bars["BTC/USD"][0]["ts"], "2026-12-01T13:00:00Z")
         self.assertEqual(bars["BTC/USD"][-1]["ts"], "2026-12-01T14:00:00Z")
+
+    def test_alpaca_recent_lookback_descending_query_and_oldest_first_output(self):
+        now = datetime(2026, 12, 3, 0, 1, tzinfo=timezone.utc)
+        clock = Mock(wraps=datetime)
+        clock.now.return_value = now
+        for timeframe, limit, days in (("1Hour", 100, 14), ("1Day", 5, 30), ("1Day", 100, 200)):
+            with self.subTest(timeframe=timeframe, limit=limit), patch.object(feeds, "datetime", clock):
+                opener = self.alpaca_opener()
+                result = feeds.fetch_alpaca_crypto_bars(["BTC/USD"], timeframe=timeframe, limit=limit,
+                                                       api_key="offline", secret_key="offline", opener=opener)
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(opener.call_args.args[0].full_url).query)
+                self.assertEqual(query["sort"], ["desc"])
+                self.assertEqual(query["start"], [(now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")])
+                timestamps = [b["ts"] for b in result["BTC/USD"]]
+                self.assertEqual(len(timestamps), 2)
+                self.assertEqual(timestamps, sorted(timestamps))
 
     def test_crypto_whitelist_rejects_unlisted_before_network(self):
         for names in (["PEPE/USD"], ["BTC/USD", "SHIB/USD"], ["BTC/EUR"], ["BTC/USD/../../orders"]):

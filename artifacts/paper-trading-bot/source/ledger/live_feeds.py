@@ -116,8 +116,11 @@ def fetch_alpaca_crypto_bars(symbols, *, timeframe="1Hour", limit=100,
         raise RuntimeError("Alpaca Crypto data credentials are not configured")
     result = {}
     now = datetime.now(timezone.utc)
+    lookback_days = max(limit * 2, 30) if unit in ("Day", "Week", "Month") else 14
+    start = (now - timedelta(days=lookback_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     for symbol in canonical:
-        query = urllib.parse.urlencode(dict(symbols=symbol, timeframe=timeframe, limit=limit))
+        query = urllib.parse.urlencode(dict(symbols=symbol, timeframe=timeframe, limit=limit,
+                                           start=start, sort="desc"))
         payload = _read_json("https://data.alpaca.markets/v1beta3/crypto/us/bars?" + query,
                              {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret},
                              opener, timeout, "Alpaca")
