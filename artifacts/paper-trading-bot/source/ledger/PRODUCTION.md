@@ -47,6 +47,30 @@ the first publication:
 5. Review the schema/data choices and click Publish yourself. No publication
    is performed by these scripts.
 
+## Opt-in 24/7 live paper runner (`PAPER_LIVE_RUNNER=1`)
+
+`PAPER_LIVE_RUNNER` is **OFF by default**. When `BARS_CSV` is unset and you
+explicitly set `PAPER_LIVE_RUNNER=1` in Production Secrets alongside at least
+one read-only market-data credential (`DATABENTO_API_KEY` for CME futures
+and/or `ALPACA_CRYPTO_API_KEY` + `ALPACA_CRYPTO_SECRET_KEY` for crypto),
+`start_prod.sh` launches `python3 service.py paper-runner` alongside Gunicorn
+in a single background writer process:
+
+- **Paper-only:** NEVER places orders with Alpaca, Databento, or any external
+  broker. All simulated fills stay strictly inside `circuit_breaker.py` ->
+  `paper_broker.py`, and any `live` account is unconditionally refused.
+- **Starts PAUSED:** `startup()` writes a system-wide pause on every boot;
+  nothing trades until you explicitly resume from the dashboard.
+- **Cost-capped Databento polling:** Checks `metadata.get_dataset_range` and
+  `metadata.get_cost` before every download, only fetches incremental
+  timestamps after initial seed, and fails closed if per-fetch or daily cost
+  caps would be exceeded.
+- **Optional environment variables:** `ENABLE_CRYPTO_PAPER`, `CRYPTO_SYMBOLS`
+  (default `BTC/USD,ETH/USD,DOGE/USD,SOL/USD`), `CRYPTO_BOT` (default
+  `pullback`), `ENABLE_FUTURES_PAPER`, `FUTURES_SYMBOLS` (default `MNQ,MES`),
+  `FUTURES_BOT` (default `pullback`), `FUTURES_RESAMPLE_MIN` (default `30`),
+  and `PAPER_POLL_SECONDS` (default `60`).
+
 `start_prod.sh` sets secure session cookies, checks storage before starting the
 runner, and runs Gunicorn with one worker, four threads and a 60-second timeout.
 If a configured runner or web process exits, the launcher stops its companion.

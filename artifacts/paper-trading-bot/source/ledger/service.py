@@ -1,4 +1,4 @@
-"""Entry points (2026-11-16).   python3 service.py init | runner | dashboard | check | demo | backtest FILE | backtest-demo | audit | expansion [FIRM] | cost-stress FILE INST [trend|pullback] | holdout FILE INST NAME [trend|pullback] | spend [plan|cost] | prompts [list|register|promote] | eval-sim FILE INST [FEE_DOLLARS] [trend|pullback] | lucid-account NAME SIZE INST=N CHECKED_ON | ntfy-test | official-calendar | pred-report | weekly-digest | databento-cost DATABENTO_SYM SCHEMA START END | databento-fetch INST DATABENTO_SYM SCHEMA START END OUT_CSV [RESAMPLE_MIN] [MAX_USD] | resample-csv IN_CSV INST MINUTES OUT_CSV
+"""Entry points (2026-11-16).   python3 service.py init | runner | paper-runner | crypto-runner | dashboard | check | demo | backtest FILE | backtest-demo | audit | expansion [FIRM] | cost-stress FILE INST [trend|pullback] | holdout FILE INST NAME [trend|pullback] | spend [plan|cost] | prompts [list|register|promote] | eval-sim FILE INST [FEE_DOLLARS] [trend|pullback] | lucid-account NAME SIZE INST=N CHECKED_ON | ntfy-test | official-calendar | pred-report | weekly-digest | databento-cost DATABENTO_SYM SCHEMA START END | databento-fetch INST DATABENTO_SYM SCHEMA START END OUT_CSV [RESAMPLE_MIN] [MAX_USD] | resample-csv IN_CSV INST MINUTES OUT_CSV
 Config comes from environment variables (put secrets in the host's secrets manager, never in files):
   Paper setup: init-crypto | init-forex [PAIRS_COMMA_SEP]
   Read-only data: fetch-crypto [TIMEFRAME] [LIMIT] | fetch-forex [PAIRS_COMMA_SEP] [GRANULARITY] [COUNT]
@@ -43,6 +43,287 @@ def build_runner(conn, bars_by_inst, interval_note=""):
                                                   (aid, i)).fetchone()]))
     import notify_ntfy
     return rn.Runner(conn, feed, assignments, notes_dir=NOTES, heartbeat_path=HB, notify=notify_ntfy.make_notifier())
+
+
+def _make_strategy_bot(kind, instrument, *, long_only=False, conn=None):
+    kind = (kind or "pullback").strip().lower()
+    if kind == "pullback":
+        bot = bots.PullbackBot(f"pullback-{instrument.lower()}", instrument, long_only=long_only)
+    elif kind == "trend":
+        bot = bots.TrendBot(f"trend-{instrument.lower()}", instrument, long_only=long_only)
+    else:
+        raise ValueError(f"unsupported bot type '{kind}' (expected 'trend' or 'pullback')")
+    return _wrap(bot, conn)
+
+
+def _parse_crypto_symbols(raw):
+    import expansion_markets
+    items = raw.split(",") if isinstance(raw, str) else list(raw)
+    canonical = []
+    for item in items:
+        name = item.strip().upper() if isinstance(item, str) else ""
+        if not name:
+            continue
+        base = name.removesuffix("/USD")
+        if base not in expansion_markets.ALLOWED_CRYPTO or name not in (base, base + "/USD"):
+            raise ValueError(f"crypto symbol '{name}' is not allowed")
+        sym = base + "/USD"
+        if sym not in canonical:
+            canonical.append(sym)
+    if not canonical:
+        raise ValueError("at least one allowed crypto symbol is required")
+    return tuple(canonical)
+
+
+def _parse_futures_symbols(raw):
+    import instruments as ins
+    items = raw.split(",") if isinstance(raw, str) else list(raw)
+    canonical = []
+    for item in items:
+        name = item.strip().upper() if isinstance(item, str) else ""
+        if not name:
+            continue
+        spec = ins.spec(name)
+        if spec.get("fractional"):
+            raise ValueError(f"'{name}' is not a CME futures instrument")
+        if name not in canonical:
+            canonical.append(name)
+    if not canonical:
+        raise ValueError("at least one futures instrument is required")
+    return tuple(canonical)
+
+
+class UnifiedPaperRunner:
+    """Single-writer background runner stepping both Futures and Crypto paper feeds under one heartbeat."""
+
+    def __init__(self, conn, runners, *, heartbeat_path=HB, notify=None):
+        if not runners:
+            raise ValueError("UnifiedPaperRunner requires at least one sub-runner")
+        self.conn = conn
+        self.runners = dict(runners)
+        self.heartbeat_path = heartbeat_path
+        self.notify = notify
+        self.cycles = 0
+        self.last_error = None
+        self._stop = False
+
+    def startup(self, now=None):
+        import json
+        import ledger_chain as lc
+        now = now or lc.utc_now()
+        self.conn.execute("INSERT INTO instructions (ts, account_id, kind, payload, issued_by) VALUES (?,?,?,?,?)",
+                          (now, None, "pause", json.dumps({"reason": "restart_paused"}), "runner"))
+        self.conn.execute("INSERT INTO log_events (ts, actor, kind, reasoning) VALUES (?,?,?,?)",
+                          (now, "runner", "config_change", "paper-runner started: system paused until Tito resumes"))
+        self.conn.commit()
+
+    def paused(self):
+        import circuit_breaker as cb
+        return cb._latest_instruction(self.conn, None, ("pause", "resume")) == "pause"
+
+    def write_heartbeat(self):
+        import json
+        import ledger_chain as lc
+        data = dict(
+            ts=lc.utc_now(),
+            cycles=self.cycles,
+            paused=self.paused(),
+            last_error=self.last_error,
+            runners=list(self.runners.keys()),
+        )
+        parent = os.path.dirname(str(self.heartbeat_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp = str(self.heartbeat_path) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, self.heartbeat_path)
+
+    def cycle(self):
+        import alerts as al
+        import ledger_chain as lc
+        results = {}
+        cycle_errors = []
+        for name, sub in self.runners.items():
+            try:
+                results[name] = sub._cycle()
+                sub.last_error = None
+            except Exception as exc:
+                err = f"{name}: {exc!r}"
+                sub.last_error = err
+                cycle_errors.append(err)
+                if getattr(self.conn, "in_transaction", False):
+                    self.conn.rollback()
+                self.conn.execute("INSERT INTO log_events (ts, actor, kind, reasoning) VALUES (?,?,?,?)",
+                                  (lc.utc_now(), "runner", "error", err))
+                self.conn.commit()
+                al.raise_alert(self.conn, source="runner", severity="attention",
+                               title=f"{name} cycle failed", detail=err, notify=self.notify)
+                results[name] = {"error": err}
+            sub.cycles += 1
+        self.last_error = "; ".join(cycle_errors) if cycle_errors else None
+        self.cycles += 1
+        self.write_heartbeat()
+        return {"runners": results, "cycles": self.cycles, "last_error": self.last_error}
+
+    def run_forever(self, interval_seconds=60):
+        import signal
+        import time
+        signal.signal(signal.SIGTERM, lambda *a: setattr(self, "_stop", True))
+        signal.signal(signal.SIGINT, lambda *a: setattr(self, "_stop", True))
+        self.startup()
+        while not self._stop:
+            self.cycle()
+            for _ in range(max(1, int(float(interval_seconds) * 10))):
+                if self._stop:
+                    break
+                time.sleep(0.1)
+
+
+def build_paper_runner(
+    conn,
+    *,
+    enable_crypto=None,
+    enable_futures=None,
+    crypto_symbols=None,
+    crypto_bot=None,
+    futures_symbols=None,
+    futures_bot=None,
+    futures_resample_min=None,
+    crypto_fetch_fn=None,
+    databento_opener=None,
+    databento_api_key=None,
+    databento_fetch_interval=1800,
+    databento_clock=None,
+    notes_dir=None,
+    heartbeat_path=None,
+    notify=None,
+):
+    """Build a paper-only UnifiedPaperRunner for Futures (Databento) and/or Crypto (Alpaca).
+
+    NEVER places external orders; refuses any live account and refuses to start with no data keys.
+    """
+    import databento_feed
+    import live_feeds
+    import notify_ntfy
+
+    has_alpaca = bool(os.environ.get("ALPACA_CRYPTO_API_KEY") and os.environ.get("ALPACA_CRYPTO_SECRET_KEY"))
+    has_databento = bool(databento_api_key or os.environ.get("DATABENTO_API_KEY"))
+
+    if enable_crypto is None:
+        env_c = os.environ.get("ENABLE_CRYPTO_PAPER")
+        enable_crypto = (env_c.strip() == "1") if env_c is not None else (has_alpaca or crypto_fetch_fn is not None)
+    if enable_futures is None:
+        env_f = os.environ.get("ENABLE_FUTURES_PAPER")
+        enable_futures = (env_f.strip() == "1") if env_f is not None else (has_databento or databento_opener is not None)
+
+    if not enable_crypto and not enable_futures:
+        raise RuntimeError(
+            "Refusing to start paper-runner: neither Alpaca Crypto keys nor DATABENTO_API_KEY are configured"
+        )
+    if enable_crypto and crypto_fetch_fn is None and not has_alpaca:
+        raise RuntimeError(
+            "Refusing to start crypto paper runner: ALPACA_CRYPTO_API_KEY and ALPACA_CRYPTO_SECRET_KEY are required"
+        )
+    if enable_futures and databento_opener is None and not has_databento:
+        raise RuntimeError(
+            "Refusing to start futures paper runner: DATABENTO_API_KEY is required"
+        )
+
+    notes = NOTES if notes_dir is None else notes_dir
+    hb = HB if heartbeat_path is None else heartbeat_path
+    notifier = notify_ntfy.make_notifier() if notify is None else notify
+    runners = {}
+
+    if enable_crypto:
+        live_crypto = conn.execute("SELECT id, name FROM accounts WHERE market = 'crypto' AND mode = 'live'").fetchone()
+        if live_crypto:
+            raise RuntimeError(f"Refusing to run paper-runner with live crypto account '{live_crypto[1]}'")
+        c_syms = _parse_crypto_symbols(
+            crypto_symbols if crypto_symbols is not None
+            else os.environ.get("CRYPTO_SYMBOLS", "BTC/USD,ETH/USD,DOGE/USD,SOL/USD")
+        )
+        c_bot_kind = crypto_bot if crypto_bot is not None else os.environ.get("CRYPTO_BOT", "pullback")
+        existing = conn.execute("SELECT id, market, mode FROM accounts WHERE name = ?", ("crypto-paper",)).fetchone()
+        if existing:
+            if existing[2] == "live":
+                raise RuntimeError("Refusing to attach live account 'crypto-paper' to paper-runner")
+            if existing[2] not in ("paper", "prop_sim") or existing[1] != "crypto":
+                raise RuntimeError("Existing 'crypto-paper' account is not a paper crypto account")
+            c_acct = existing[0]
+        else:
+            c_acct = sp.create_crypto_paper_account(conn, name="crypto-paper", size_cents=100_000, instruments=c_syms)
+        fetch_fn = crypto_fetch_fn or (
+            lambda syms=c_syms: live_feeds.fetch_alpaca_crypto_bars(syms, timeframe="1Hour", limit=100)
+        )
+        c_feed = live_feeds.LivePollingFeed(c_syms, fetch_fn, conn=conn, notify=notifier)
+        c_bots = [
+            _make_strategy_bot(c_bot_kind, sym, long_only=True, conn=conn)
+            for sym in c_syms
+            if conn.execute(
+                "SELECT 1 FROM instrument_limits WHERE account_id = ? AND instrument = ?",
+                (c_acct, sym),
+            ).fetchone()
+        ]
+        runners["crypto"] = rn.Runner(conn, c_feed, [(c_acct, c_bots)], notes_dir=notes, heartbeat_path=hb, notify=notifier)
+
+    if enable_futures:
+        live_futures = conn.execute("SELECT id, name FROM accounts WHERE market = 'futures' AND mode = 'live'").fetchone()
+        if live_futures:
+            raise RuntimeError(f"Refusing to run paper-runner with live futures account '{live_futures[1]}'")
+        f_syms = _parse_futures_symbols(
+            futures_symbols if futures_symbols is not None
+            else os.environ.get("FUTURES_SYMBOLS", "MNQ,MES")
+        )
+        f_bot_kind = futures_bot if futures_bot is not None else os.environ.get("FUTURES_BOT", "pullback")
+        f_resample = (
+            int(os.environ.get("FUTURES_RESAMPLE_MIN", "30"))
+            if futures_resample_min is None
+            else int(futures_resample_min)
+        )
+        f_rows = conn.execute(
+            "SELECT id, name, mode FROM accounts WHERE market = 'futures' ORDER BY id"
+        ).fetchall()
+        f_accts = []
+        for aid, name, mode in f_rows:
+            if mode == "live":
+                raise RuntimeError(f"Refusing to attach live account '{name}' to paper-runner")
+            if mode in ("paper", "prop_sim"):
+                f_accts.append(aid)
+        if not f_accts:
+            f_accts = [sp.create_paper_account(conn, name="futures-paper", size_cents=5_000_000, instruments=f_syms)]
+        symbols_map = {sym: f"{sym}.c.0" for sym in f_syms}
+        f_feed = databento_feed.IncrementalDatabentoFeed(
+            conn,
+            symbols_map=symbols_map,
+            resample_minutes=f_resample,
+            fetch_interval_seconds=databento_fetch_interval,
+            api_key=databento_api_key,
+            opener=databento_opener,
+            notify=notifier,
+            clock=databento_clock,
+        )
+        f_assignments = []
+        for aid in f_accts:
+            acct_bots = [
+                _make_strategy_bot(f_bot_kind, sym, long_only=False, conn=conn)
+                for sym in f_syms
+                if conn.execute(
+                    "SELECT 1 FROM instrument_limits WHERE account_id = ? AND instrument = ?",
+                    (aid, sym),
+                ).fetchone()
+            ]
+            f_assignments.append((aid, acct_bots))
+        runners["futures"] = rn.Runner(conn, f_feed, f_assignments, notes_dir=notes, heartbeat_path=hb, notify=notifier)
+
+    # Final hard safety check on every attached account.
+    for sub in runners.values():
+        for aid, _ in sub.assignments:
+            row = conn.execute("SELECT name, mode FROM accounts WHERE id = ?", (aid,)).fetchone()
+            if not row or row[1] == "live" or row[1] not in ("paper", "prop_sim"):
+                raise RuntimeError(f"Refusing to attach non-paper account id={aid}")
+
+    return UnifiedPaperRunner(conn, runners, heartbeat_path=hb, notify=notifier)
 
 
 def main(argv):
@@ -117,6 +398,17 @@ def main(argv):
             sys.exit("BARS_CSV not set: no live feed exists yet (see market_data.py)")
         conn = sp.init_db(DB)
         build_runner(conn, md.load_csv(path)).run_forever(float(os.environ.get("RUN_INTERVAL", "60")))
+    elif cmd in ("paper-runner", "crypto-runner"):
+        conn = sp.init_db(DB)
+        try:
+            poll_sec = float(os.environ.get("PAPER_POLL_SECONDS", "60"))
+            if cmd == "crypto-runner":
+                runner = build_paper_runner(conn, enable_crypto=True, enable_futures=False)
+            else:
+                runner = build_paper_runner(conn)
+            runner.run_forever(poll_sec)
+        finally:
+            conn.close()
     elif cmd == "demo":
         conn = sp.init_db(DB)
         if not conn.execute("SELECT 1 FROM accounts").fetchone():

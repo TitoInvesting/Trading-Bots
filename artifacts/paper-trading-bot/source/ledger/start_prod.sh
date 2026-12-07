@@ -23,8 +23,12 @@ trap cleanup EXIT TERM INT
 if [[ -n "${BARS_CSV:-}" ]]; then
   python3 service.py runner &
   runner_pid=$!
+elif [[ "${PAPER_LIVE_RUNNER:-0}" == "1" ]] && { [[ -n "${DATABENTO_API_KEY:-}" ]] || { [[ -n "${ALPACA_CRYPTO_API_KEY:-}" ]] && [[ -n "${ALPACA_CRYPTO_SECRET_KEY:-}" ]]; }; }; then
+  python3 service.py paper-runner &
+  runner_pid=$!
+  echo "Started paper-only paper-runner for Futures/Crypto (starts PAUSED until resumed on dashboard)"
 else
-  echo "BARS_CSV not set: dashboard only, the paper runner is NOT running."
+  echo "BARS_CSV not set and PAPER_LIVE_RUNNER!=1: dashboard only, the paper runner is NOT running."
 fi
 # Without a runner, exec gives Gunicorn ownership of signals.
 if [[ -z "$runner_pid" ]]; then
