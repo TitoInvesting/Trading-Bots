@@ -50,6 +50,72 @@ summary{display:flex;align-items:center}
 <p><small>Paper research: student forecasts are compared against event outcomes. Nothing on this page places a real bet. Rule Sheets live on <a href="/to-add">To-Add</a>.</small></p>
 {% if msg %}<div class="msg" role="status">{{ msg }}</div>{% endif %}
 
+<h2>Weather: When &amp; What to Bet (Polymarket Only)</h2>
+<div class="note"><b>Polymarket weather research only.</b> Cities start empty until you add and confirm them below. Recommendations stay advisory and fail closed to PASS whenever the Polymarket weather Rule Sheet is missing or stale.</div>
+<form method="post" action="/predictions/weather-scan"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">Run Weather Research Now</button></form>
+{% if weather_summaries %}<div class="cards">
+{% for w in weather_summaries %}
+<article class="card r-{{ w.action }}">
+<div class="meta">
+<span>{{ w.city_name }} ({{ w.station_id }})</span>
+<span class="badge b-pend">{{ 'Daily High' if w.metric == 'high' else 'Daily Low' }}</span>
+<span class="badge b-{{ 'bet' if w.action == 'bet' else 'pass' }}">{{ w.action|upper }}</span>
+{% if w.rule_status == 'ok' %}<span class="badge b-ok" title="Rule Sheet checked within 30 days">OK</span>{% elif w.rule_status == 'stale' %}<span class="badge b-stale" title="Rule Sheet older than 30 days">STALE</span>{% else %}<span class="badge b-missing" title="No Rule Sheet for this platform and market type">MISSING</span>{% endif %}
+</div>
+<h4>{% if w.action == 'bet' %}WHAT to bet: {{ w.outcome_label }}{% else %}PASS — {{ w.outcome_label }}{% endif %}</h4>
+<div class="kv">
+<div><span>WHEN to bet</span><strong>{{ w.when_to_bet }} PT</strong></div>
+<div><span>Polymarket closes</span><strong>{% if w.close_time %}{{ w.close_time|la }} LA{% else %}<em class="na">n/a</em>{% endif %}</strong></div>
+<div><span>YES ask</span><strong>{% if w.market_ask %}{{ '%.1f'|format(w.market_ask * 100) }}¢{% else %}<em class="na">n/a</em>{% endif %}</strong></div>
+<div><span>After-fee net edge</span><strong>{% if w.net_edge is not none %}<span class="{{ 'pos' if w.net_edge > 0 else 'neg' if w.net_edge < 0 else 'na' }}">{{ '%+.1f'|format(w.net_edge * 100) }}%</span>{% else %}<span class="na">n/a</span>{% endif %}</strong></div>
+<div><span>Shadow stake</span><strong>${{ '{:,.2f}'.format(w.stake_cents / 100) }}</strong></div>
+<div><span>Target date</span><strong>{{ w.target_date }}</strong></div>
+</div>
+{% if w.reason %}<p class="why">{{ w.reason }}</p>{% endif %}
+<details style="margin-top:8px"><summary>Research Details</summary>
+<div class="kv">
+<div><span>NWS</span><strong>{% if w.nws_f is not none %}{{ '%.1f'|format(w.nws_f) }}°F{% else %}<em class="na">n/a</em>{% endif %}</strong></div>
+<div><span>GFS</span><strong>{% if w.gfs_f is not none %}{{ '%.1f'|format(w.gfs_f) }}°F{% else %}<em class="na">n/a</em>{% endif %}</strong></div>
+<div><span>ECMWF</span><strong>{% if w.ecmwf_f is not none %}{{ '%.1f'|format(w.ecmwf_f) }}°F{% else %}<em class="na">n/a</em>{% endif %}</strong></div>
+<div><span>Combined</span><strong>{% if w.mean_f is not none %}{{ '%.1f'|format(w.mean_f) }} ± {{ '%.1f'|format(w.std_f) }}°F{% else %}<em class="na">n/a</em>{% endif %}</strong></div>
+</div>
+{% if w.meteorology_note %}<p class="why">{{ w.meteorology_note }}</p>{% endif %}
+</details>
+</article>
+{% endfor %}</div>
+{% else %}<div class="empty">No weather research recommendations yet. Add a city below and click Run Weather Research Now.</div>{% endif %}
+
+<details style="margin-top:10px"><summary>Manage Weather Cities (Unconfirmed until you add them)</summary>
+<form method="post" action="/predictions/cities" class="grid-form">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="active" value="1">
+<label>City name<input name="city_name" placeholder="New York City" required></label>
+<label>Station ID<input name="station_id" placeholder="KNYC" required></label>
+<label>Latitude<input name="lat" inputmode="decimal" placeholder="40.7829" required></label>
+<label>Longitude<input name="lon" inputmode="decimal" placeholder="-73.9654" required></label>
+<label>WHEN window (PT)<input name="window_pt" value="19:00-20:00"></label>
+<label>Polymarket query (optional)<input name="polymarket_query" placeholder="NYC temperature"></label>
+<div class="wide"><span style="font-size:13px;color:var(--mut);font-weight:600;display:block;margin-bottom:4px">Metrics</span>
+<label style="display:inline-flex;flex-direction:row;align-items:center;gap:6px;margin-right:16px"><input type="checkbox" name="metrics" value="high" checked style="width:auto"> Daily High</label>
+<label style="display:inline-flex;flex-direction:row;align-items:center;gap:6px"><input type="checkbox" name="metrics" value="low" style="width:auto"> Daily Low</label>
+</div>
+<div class="wide"><button class="primary">Save Weather City</button></div>
+</form>
+{% if weather_cities %}<div class="tbl" style="margin-top:10px"><table><thead><tr><th>City</th><th>Station</th><th>Coords</th><th>Metrics</th><th>Window (PT)</th><th>Status</th><th>Action</th></tr></thead><tbody>
+{% for c in weather_cities %}<tr>
+<td>{{ c.city_name }}</td><td>{{ c.station_id }}</td><td>{{ c.lat }}, {{ c.lon }}</td>
+<td>{{ c.metrics|join(', ') }}</td><td>{{ c.window_pt }}</td>
+<td><span class="badge {{ 'b-ok' if c.active else 'b-pass' }}">{{ 'Active' if c.active else 'Disabled' }}</span></td>
+<td>{% if c.active %}<form method="post" action="/predictions/cities" style="margin:0">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="city_name" value="{{ c.city_name }}">
+<input type="hidden" name="station_id" value="{{ c.station_id }}"><input type="hidden" name="lat" value="{{ c.lat }}">
+<input type="hidden" name="lon" value="{{ c.lon }}"><input type="hidden" name="window_pt" value="{{ c.window_pt }}">
+<input type="hidden" name="polymarket_query" value="{{ c.polymarket_query }}">
+{% for m in c.metrics %}<input type="hidden" name="metrics" value="{{ m }}">{% endfor %}
+<input type="hidden" name="active" value="0"><button>Disable</button></form>{% else %}<span class="na">—</span>{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>{% endif %}
+</details>
+
 <form method="get" action="/predictions" class="filters">
 <label>Student<select name="student"><option value=""{% if not selected_student %} selected{% endif %}>All students</option>
 {% for s in students %}<option value="{{ s }}"{% if selected_student == s %} selected{% endif %}>{{ s }}</option>{% endfor %}</select></label>

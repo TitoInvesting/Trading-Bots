@@ -1,4 +1,4 @@
-"""Entry points (2026-11-16).   python3 service.py init | runner | paper-runner | crypto-runner | dashboard | check | demo | backtest FILE | backtest-demo | audit | expansion [FIRM] | cost-stress FILE INST [trend|pullback] | holdout FILE INST NAME [trend|pullback] | spend [plan|cost] | prompts [list|register|promote] | eval-sim FILE INST [FEE_DOLLARS] [trend|pullback] | lucid-account NAME SIZE INST=N CHECKED_ON | ntfy-test | official-calendar | pred-report | weekly-digest | databento-cost DATABENTO_SYM SCHEMA START END | databento-fetch INST DATABENTO_SYM SCHEMA START END OUT_CSV [RESAMPLE_MIN] [MAX_USD] | resample-csv IN_CSV INST MINUTES OUT_CSV
+"""Entry points (2026-11-16).   python3 service.py init | runner | paper-runner | crypto-runner | weather-scan | dashboard | check | demo | backtest FILE | backtest-demo | audit | expansion [FIRM] | cost-stress FILE INST [trend|pullback] | holdout FILE INST NAME [trend|pullback] | spend [plan|cost] | prompts [list|register|promote] | eval-sim FILE INST [FEE_DOLLARS] [trend|pullback] | lucid-account NAME SIZE INST=N CHECKED_ON | ntfy-test | official-calendar | pred-report | weekly-digest | databento-cost DATABENTO_SYM SCHEMA START END | databento-fetch INST DATABENTO_SYM SCHEMA START END OUT_CSV [RESAMPLE_MIN] [MAX_USD] | resample-csv IN_CSV INST MINUTES OUT_CSV
 Config comes from environment variables (put secrets in the host's secrets manager, never in files):
   Paper setup: init-crypto | init-forex [PAIRS_COMMA_SEP]
   Read-only data: fetch-crypto [TIMEFRAME] [LIMIT] | fetch-forex [PAIRS_COMMA_SEP] [GRANULARITY] [COUNT]
@@ -93,16 +93,29 @@ def _parse_futures_symbols(raw):
     return tuple(canonical)
 
 
+def _weather_ai_client():
+    if os.environ.get("WEATHER_AI_REVIEW") != "1" or not os.environ.get("GEMINI_FREE_API_KEY"):
+        return None
+    import llm_agent
+    return llm_agent.GeminiClient(model="gemini-4-hydrogen", api_key_env="GEMINI_FREE_API_KEY")
+
+
 class UnifiedPaperRunner:
     """Single-writer background runner stepping both Futures and Crypto paper feeds under one heartbeat."""
 
-    def __init__(self, conn, runners, *, heartbeat_path=HB, notify=None):
+    def __init__(self, conn, runners, *, heartbeat_path=HB, notify=None,
+                 weather_interval_seconds=1800, weather_clock=None, weather_runner=None):
         if not runners:
             raise ValueError("UnifiedPaperRunner requires at least one sub-runner")
+        import time
         self.conn = conn
         self.runners = dict(runners)
         self.heartbeat_path = heartbeat_path
         self.notify = notify
+        self.weather_interval_seconds = float(weather_interval_seconds)
+        self._weather_clock = weather_clock or time.monotonic
+        self._weather_runner = weather_runner
+        self._last_weather_mono = None
         self.cycles = 0
         self.last_error = None
         self._stop = False
@@ -161,6 +174,29 @@ class UnifiedPaperRunner:
                                title=f"{name} cycle failed", detail=err, notify=self.notify)
                 results[name] = {"error": err}
             sub.cycles += 1
+        # Throttled autonomous Polymarket Weather research (isolated from Futures/Crypto).
+        now_mono = self._weather_clock()
+        if self._last_weather_mono is None or (now_mono - self._last_weather_mono) >= self.weather_interval_seconds:
+            self._last_weather_mono = now_mono
+            try:
+                import weather_research
+                if self._weather_runner is not None:
+                    results["weather"] = self._weather_runner(self.conn)
+                elif weather_research.list_weather_cities(self.conn, active_only=True):
+                    results["weather"] = weather_research.run_weather_cycle(
+                        self.conn, ai_client=_weather_ai_client()
+                    )
+            except Exception as exc:
+                err = f"weather: {exc!r}"
+                cycle_errors.append(err)
+                if getattr(self.conn, "in_transaction", False):
+                    self.conn.rollback()
+                self.conn.execute("INSERT INTO log_events (ts, actor, kind, reasoning) VALUES (?,?,?,?)",
+                                  (lc.utc_now(), "runner", "error", err))
+                self.conn.commit()
+                al.raise_alert(self.conn, source="runner", severity="attention",
+                               title="weather research cycle failed", detail=err, notify=self.notify)
+                results["weather"] = {"error": err}
         self.last_error = "; ".join(cycle_errors) if cycle_errors else None
         self.cycles += 1
         self.write_heartbeat()
@@ -398,6 +434,32 @@ def main(argv):
             sys.exit("BARS_CSV not set: no live feed exists yet (see market_data.py)")
         conn = sp.init_db(DB)
         build_runner(conn, md.load_csv(path)).run_forever(float(os.environ.get("RUN_INTERVAL", "60")))
+    elif cmd == "weather-scan":
+        import weather_research
+        conn = sp.init_db(DB)
+        try:
+            results = weather_research.run_weather_cycle(conn, ai_client=_weather_ai_client(), force=True)
+        finally:
+            conn.close()
+        if not results:
+            print("No active weather cities configured. Add cities on /predictions first.")
+        for r in results:
+            when_str = r.get("when_to_bet", "n/a")
+            close_str = f" (closes {r['close_time']})" if r.get("close_time") else ""
+            what_str = (
+                f"BET {r['outcome_label']} @ {r['market_ask']*100:.1f}c "
+                f"(edge {r['net_edge']:+.1%}, stake ${r['stake_cents']/100:.2f})"
+                if r.get("action") == "bet"
+                else f"{r.get('action', 'pass').upper()}: {r.get('reason', '')}"
+            )
+            research_str = (
+                f"mean={r['mean_f']}F +/- {r['std_f']}F (NWS={r.get('nws_f')}, "
+                f"GFS={r.get('gfs_f')}, ECMWF={r.get('ecmwf_f')}) {r.get('meteorology_note', '')}"
+                if r.get("mean_f") is not None
+                else "no valid forecast"
+            )
+            print(f"{r['city_name']} [{r['metric']}] | WHEN: {when_str} PT{close_str} | "
+                  f"WHAT: {what_str} | Research: {research_str}")
     elif cmd in ("paper-runner", "crypto-runner"):
         conn = sp.init_db(DB)
         try:

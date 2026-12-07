@@ -333,7 +333,7 @@ def _after_write():
 
 
 def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, backup_dir=None, code_dir=None, totp_secret=None,
-               poly_fetcher=None, nt_bridge_token=None, sync_fn=None):
+               poly_fetcher=None, nt_bridge_token=None, sync_fn=None, weather_runner=None):
     token = token or os.environ.get("DASH_TOKEN")
     secret = secret or os.environ.get("DASH_SECRET")
     if not token or not secret:
@@ -611,13 +611,71 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
             overall = predictions.calibration_stats(conn)
             calibration = [dict(student=name, **predictions.calibration_stats(conn, student=name))
                            for name in students if not student or name == student]
+            weather_cities = weather_research.list_weather_cities(conn, active_only=False)
+            weather_summaries = weather_research.latest_weather_summaries(conn)
         finally:
             conn.close()
         return render_template_string(
             PREDICTIONS, style=_STYLE, rows=rows, students=students, calibration=calibration, overall=overall,
             selected_student=student, selected_action=action, csrf=session.get("csrf"),
             msg=session.pop("msg", None), poly_scan=session.get("poly_scan"),
-            poly_scan_at=session.get("poly_scan_at"))
+            poly_scan_at=session.get("poly_scan_at"),
+            weather_cities=weather_cities, weather_summaries=weather_summaries)
+
+    @app.route("/predictions/weather-scan", methods=["POST"])
+    def predictions_weather_scan():
+        guard(); check_csrf()
+        conn = db()
+        try:
+            run_fn = weather_runner or (lambda c: weather_research.run_weather_cycle(c, force=True))
+            results = run_fn(conn) or []
+            _after_write()
+            bets = sum(1 for r in results if r.get("action") == "bet")
+            passes = sum(1 for r in results if r.get("action") == "pass")
+            skipped = sum(1 for r in results if r.get("action") == "skipped")
+            if not results:
+                session["msg"] = "Weather research scan complete: no active cities configured yet. No bet was placed."
+            else:
+                session["msg"] = (f"Weather research scan complete: {bets} bet(s), {passes} pass(es), "
+                                  f"{skipped} skipped. No bet was placed.")
+        except Exception as exc:
+            session["msg"] = "Weather research scan failed: " + imp.scrub(str(exc))[:240]
+        finally:
+            conn.close()
+        return redirect("/predictions")
+
+    @app.route("/predictions/cities", methods=["POST"])
+    def predictions_cities():
+        guard(); check_csrf()
+        conn = db()
+        try:
+            city_name = request.form.get("city_name", "").strip()
+            station_id = request.form.get("station_id", "").strip()
+            lat = float(request.form.get("lat", ""))
+            lon = float(request.form.get("lon", ""))
+            metrics = request.form.getlist("metrics")
+            window_pt = request.form.get("window_pt", "19:00-20:00").strip() or "19:00-20:00"
+            polymarket_query = request.form.get("polymarket_query", "").strip()
+            active = request.form.get("active", "1").strip() != "0"
+            weather_research.save_weather_city(
+                conn,
+                city_name=city_name,
+                station_id=station_id,
+                lat=lat,
+                lon=lon,
+                metrics=metrics,
+                window_pt=window_pt,
+                polymarket_query=polymarket_query,
+                active=active,
+            )
+            _after_write()
+            verb = "saved" if active else "disabled"
+            session["msg"] = f"Weather city {imp.scrub(city_name)} ({imp.scrub(station_id.upper())}) {verb}. No bet was placed."
+        except ValueError as exc:
+            session["msg"] = "Weather city not saved: " + imp.scrub(str(exc))[:240]
+        finally:
+            conn.close()
+        return redirect("/predictions")
 
     @app.route("/predictions/log", methods=["POST"])
     def predictions_log():
