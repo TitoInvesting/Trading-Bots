@@ -330,7 +330,10 @@ class PredictionsDashboardTests(unittest.TestCase):
     def test_forms_match_backend_contract_and_keep_csrf(self):
         self.login()
         forms = {f["action"]: f for f in Forms(self.html()).forms if f.get("method") == "post"}
-        self.assertEqual(set(forms), {"/predictions/log", "/predictions/resolve", "/predictions/scan-polymarket"})
+        self.assertEqual(set(forms), {
+            "/predictions/log", "/predictions/resolve", "/predictions/scan-polymarket",
+            "/predictions/weather-scan", "/predictions/cities",
+        })
         for form in forms.values():
             self.assertEqual(form["fields"]["csrf"]["value"], self.csrf)
         self.assertEqual(set(forms["/predictions/log"]["fields"]), {

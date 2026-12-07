@@ -31,6 +31,7 @@ import runner as rn
 import scorecards as sc
 import predictions
 import pred_venues
+import weather_research
 import ninjatrader_bridge
 import to_add
 from to_add_view import TEMPLATE as TO_ADD
