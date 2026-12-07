@@ -1,4 +1,4 @@
-"""Entry points (2026-11-16).   python3 service.py init | runner | dashboard | check | demo | backtest FILE | backtest-demo | audit | expansion [FIRM] | cost-stress FILE INST [trend|pullback] | holdout FILE INST NAME | spend [plan|cost] | prompts [list|register|promote] | eval-sim FILE INST | lucid-account NAME SIZE INST=N CHECKED_ON | ntfy-test | official-calendar | pred-report | weekly-digest
+"""Entry points (2026-11-16).   python3 service.py init | runner | dashboard | check | demo | backtest FILE | backtest-demo | audit | expansion [FIRM] | cost-stress FILE INST [trend|pullback] | holdout FILE INST NAME [trend|pullback] | spend [plan|cost] | prompts [list|register|promote] | eval-sim FILE INST [FEE_DOLLARS] [trend|pullback] | lucid-account NAME SIZE INST=N CHECKED_ON | ntfy-test | official-calendar | pred-report | weekly-digest | databento-cost DATABENTO_SYM SCHEMA START END | databento-fetch INST DATABENTO_SYM SCHEMA START END OUT_CSV [RESAMPLE_MIN] [MAX_USD] | resample-csv IN_CSV INST MINUTES OUT_CSV
 Config comes from environment variables (put secrets in the host's secrets manager, never in files):
   Paper setup: init-crypto | init-forex [PAIRS_COMMA_SEP]
   Read-only data: fetch-crypto [TIMEFRAME] [LIMIT] | fetch-forex [PAIRS_COMMA_SEP] [GRANULARITY] [COUNT]
@@ -213,18 +213,87 @@ def main(argv):
         aid = lr.add_lucid_account(conn, name=sys.argv[2], size_dollars=int(sys.argv[3]), instrument_caps=caps,
                                    rules_checked_on=sys.argv[-1], mode="prop_sim")
         print("created Lucid practice account id", aid, "(prop_sim, no real money)")
+    elif cmd == "databento-cost":
+        # python3 service.py databento-cost DATABENTO_SYM SCHEMA START END
+        import databento_feed
+        if len(argv) != 6:
+            sys.exit("usage: python3 service.py databento-cost DATABENTO_SYM SCHEMA START END")
+        cost = databento_feed.estimate_cost(argv[2], argv[3], argv[4], argv[5])
+        print(f"Estimated Databento cost for {argv[2]} ({argv[3]} {argv[4]}..{argv[5]}): ${cost:.4f} USD")
+    elif cmd == "databento-fetch":
+        # python3 service.py databento-fetch INST DATABENTO_SYM SCHEMA START END OUT_CSV [RESAMPLE_MIN] [MAX_USD]
+        import databento_feed
+        if len(argv) not in (8, 9, 10):
+            sys.exit("usage: python3 service.py databento-fetch INST DATABENTO_SYM SCHEMA START END OUT_CSV [RESAMPLE_MIN] [MAX_USD]")
+        resample_min = None
+        if len(argv) >= 9 and argv[8].strip().lower() not in ("", "none", "0", "-"):
+            resample_min = int(argv[8])
+        max_usd = float(argv[9]) if len(argv) == 10 else 1.00
+        conn = sp.init_db(DB)
+        try:
+            res = databento_feed.fetch_and_save(
+                conn,
+                instrument=argv[2],
+                databento_symbol=argv[3],
+                schema=argv[4],
+                start=argv[5],
+                end=argv[6],
+                out_csv=argv[7],
+                max_cost_usd=max_usd,
+                resample_minutes=resample_min,
+            )
+        finally:
+            conn.close()
+        print(f"Downloaded {argv[2]} ({argv[3]} {argv[4]}): cost=${res['cost_usd']:.4f} USD, "
+              f"raw_bars={res['raw_bars']}, saved_bars={res['saved_bars']}, "
+              f"rolls={len(res['rolls'])}, out={res['out_csv']}")
+        for roll in res["rolls"]:
+            print(f"  roll {roll['ts']}: {roll['from_id']} -> {roll['to_id']} (delta={roll['delta']:+.4f})")
+    elif cmd == "resample-csv":
+        # python3 service.py resample-csv IN_CSV INST MINUTES OUT_CSV
+        import databento_feed
+        if len(argv) != 6:
+            sys.exit("usage: python3 service.py resample-csv IN_CSV INST MINUTES OUT_CSV")
+        bars, bad = md.load_bars_auto(argv[2], argv[3])
+        minutes = int(argv[4])
+        resampled = databento_feed.resample_bars(bars[argv[3]], minutes)
+        databento_feed.save_bars_csv(argv[5], argv[3], resampled)
+        print(f"Resampled {len(bars[argv[3]])} -> {len(resampled)} {argv[3]} bars ({minutes}m) "
+              f"to {argv[5]} ({bad} bad rows skipped)")
     elif cmd == "eval-sim":
-        # python3 service.py eval-sim FILE INSTRUMENT [FEE_DOLLARS]
-        # Backtests the default trend bot, then simulates 1,000 Lucid 50K evaluation attempts with ALL rules at once.
+        # python3 service.py eval-sim FILE INSTRUMENT [FEE_DOLLARS] [trend|pullback]
+        # Backtests the chosen bot (default trend), then simulates 1,000 Lucid 50K evaluation attempts with ALL rules at once.
         # Rule values are the Lucid 50K Daily numbers in lucid_rules.DAILY_SIZES; confirm them on Lucid's page first.
         import backtest
         import lucid_rules as lr
         import market_data
         import prop_eval_sim as pes
-        bars, bad = market_data.load_bars_auto(sys.argv[2], sys.argv[3])
-        trips = backtest.run_backtest(bars, dict(channel=20, exit_channel=10, atr_n=14, atr_mult=2.0))["trips"]
+        if len(argv) not in (4, 5, 6):
+            sys.exit("usage: python3 service.py eval-sim FILE INSTRUMENT [FEE_DOLLARS] [trend|pullback]")
+        fee, strategy = None, "trend"
+        rest = argv[4:]
+        if len(rest) == 1:
+            if rest[0] in ("trend", "pullback"):
+                strategy = rest[0]
+            else:
+                try:
+                    fee = int(round(float(rest[0]) * 100))
+                except ValueError:
+                    sys.exit("usage: python3 service.py eval-sim FILE INSTRUMENT [FEE_DOLLARS] [trend|pullback]")
+        elif len(rest) == 2:
+            try:
+                fee = int(round(float(rest[0]) * 100))
+            except ValueError:
+                sys.exit("usage: python3 service.py eval-sim FILE INSTRUMENT [FEE_DOLLARS] [trend|pullback]")
+            if rest[1] not in ("trend", "pullback"):
+                sys.exit("usage: python3 service.py eval-sim FILE INSTRUMENT [FEE_DOLLARS] [trend|pullback]")
+            strategy = rest[1]
+        bars, bad = market_data.load_bars_auto(argv[2], argv[3])
+        if strategy == "pullback":
+            trips = backtest.run_backtest(bars, {}, make_bot=backtest.make_pullback_bot)["trips"]
+        else:
+            trips = backtest.run_backtest(bars, dict(channel=20, exit_channel=10, atr_n=14, atr_mult=2.0))["trips"]
         s = lr.DAILY_SIZES[50_000]
-        fee = int(round(float(sys.argv[4]) * 100)) if len(sys.argv) > 4 else None
         try:
             res = pes.simulate(trips, target_cents=s["target"] * 100, mll_cents=s["mll"] * 100,
                                dll_cents=s["dll"] * 100, fee_cents=fee)
@@ -232,16 +301,24 @@ def main(argv):
         except ValueError as exc:
             print("REFUSED:", exc)
     elif cmd == "holdout":
-        # python3 service.py holdout FILE INSTRUMENT NAME   (ONE look per strategy name; every look raises the bar)
+        # python3 service.py holdout FILE INSTRUMENT NAME [trend|pullback]   (ONE look per strategy name; every look raises the bar)
         import backtest
         import market_data
-        bars, bad = market_data.load_bars_auto(sys.argv[2], sys.argv[3])
+        if len(argv) not in (5, 6) or (len(argv) == 6 and argv[5] not in ("trend", "pullback")):
+            sys.exit("usage: python3 service.py holdout FILE INSTRUMENT NAME [trend|pullback]")
+        strategy = argv[5] if len(argv) == 6 else "trend"
+        bars, bad = market_data.load_bars_auto(argv[2], argv[3])
         conn = sp.init_db(DB)
         try:
-            res = backtest.holdout_test(conn, bars, dict(channel=20, exit_channel=10, atr_n=14, atr_mult=2.0), sys.argv[4])
-            print("\n".join(backtest.holdout_lines(res, sys.argv[4])))
+            if strategy == "pullback":
+                res = backtest.holdout_test(conn, bars, {}, argv[4], make_bot=backtest.make_pullback_bot)
+            else:
+                res = backtest.holdout_test(conn, bars, dict(channel=20, exit_channel=10, atr_n=14, atr_mult=2.0), argv[4])
+            print("\n".join(backtest.holdout_lines(res, argv[4])))
         except backtest.HoldoutAlreadyUsed as exc:
             print("REFUSED:", exc)
+        finally:
+            conn.close()
     elif cmd == "cost-stress":
         # python3 service.py cost-stress FILE INSTRUMENT [trend|pullback]
         import backtest

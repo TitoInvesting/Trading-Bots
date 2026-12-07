@@ -139,23 +139,64 @@ def load_ninjatrader(path, instrument, tz="UTC"):
     return {instrument: bars}, bad
 
 
+def _load_standard_csv(path, instrument, has_header):
+    """Load standard `instrument,ts,o,h,l,c` CSV (plain or zipped) for one instrument."""
+    bars = []
+    with _export_text(path) as text:
+        if has_header:
+            for row in csv.DictReader(text):
+                if (row.get("instrument") or "").strip() != instrument:
+                    continue
+                bars.append(dict(
+                    ts=row["ts"].strip(),
+                    o=float(row["o"]),
+                    h=float(row["h"]),
+                    l=float(row["l"]),
+                    c=float(row["c"]),
+                ))
+        else:
+            for row in csv.reader(text):
+                if len(row) < 6 or row[0].strip() != instrument:
+                    continue
+                bars.append(dict(
+                    ts=row[1].strip(),
+                    o=float(row[2]),
+                    h=float(row[3]),
+                    l=float(row[4]),
+                    c=float(row[5]),
+                ))
+    bars.sort(key=lambda b: b["ts"])
+    return {instrument: bars}, 0
+
+
 def load_bars_auto(path, instrument):
-    """Skip headers while identifying NT8 exports; retain FirstRate's Eastern default."""
-    ninja = False
+    """Skip headers while identifying standard CSV, NT8 exports, and FirstRate (Eastern default)."""
+    kind = "firstrate"
     with _export_text(path) as text:
         for line in text:
             if not line.strip():
                 continue
             try:
-                first = next(csv.reader([line], delimiter=";" if ";" in line else ","))[0].strip()
+                row = next(csv.reader([line], delimiter=";" if ";" in line else ","))
+                first = row[0].strip()
             except (csv.Error, IndexError):
                 continue
+            if len(row) >= 2 and first.lower() == "instrument" and row[1].strip().lower() == "ts":
+                kind = "standard_header"
+                break
+            if len(row) >= 6 and first == instrument and ";" not in line:
+                kind = "standard_noheader"
+                break
             if ";" in line or re.fullmatch(r"\d{8} \d{6}(?: \d{1,9})?", first):
-                ninja = True
+                kind = "ninja"
                 break
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2}:\d{2})?", first):
                 break
-    return load_ninjatrader(path, instrument) if ninja else load_firstrate(path, instrument)
+    if kind == "standard_header":
+        return _load_standard_csv(path, instrument, has_header=True)
+    if kind == "standard_noheader":
+        return _load_standard_csv(path, instrument, has_header=False)
+    return load_ninjatrader(path, instrument) if kind == "ninja" else load_firstrate(path, instrument)
 
 
 def synthetic_bars(n, start_price=20000.0, drift=0.0, vol=0.002, seed=1, start="2026-11-02T14:30:00Z", step_minutes=5):
