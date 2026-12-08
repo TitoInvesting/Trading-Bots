@@ -86,6 +86,20 @@ summary{display:flex;align-items:center}
 {% else %}<div class="empty">No weather research recommendations yet. Add a city below and click Run Weather Research Now.</div>{% endif %}
 
 <details style="margin-top:10px"><summary>Manage Weather Cities (Unconfirmed until you add them)</summary>
+{% set active_weather_cities = weather_cities|selectattr('active')|list %}
+{% if active_weather_cities %}<div class="tbl" style="margin-top:10px"><table><thead><tr><th>City</th><th>Station</th><th>Metrics</th><th>Window (PT)</th><th>Action</th></tr></thead><tbody>
+{% for c in active_weather_cities %}<tr>
+<td>{{ c.city_name }}</td><td>{{ c.station_id }}</td>
+<td>{{ c.metrics|join(', ') }}</td><td>{{ c.window_pt }}</td>
+<td><form method="post" action="/predictions/cities" style="margin:0">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="city_name" value="{{ c.city_name }}">
+<input type="hidden" name="station_id" value="{{ c.station_id }}"><input type="hidden" name="lat" value="{{ c.lat }}">
+<input type="hidden" name="lon" value="{{ c.lon }}"><input type="hidden" name="window_pt" value="{{ c.window_pt }}">
+<input type="hidden" name="polymarket_query" value="{{ c.polymarket_query }}">
+{% for m in c.metrics %}<input type="hidden" name="metrics" value="{{ m }}">{% endfor %}
+<input type="hidden" name="active" value="0"><button>Remove</button></form></td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}<div class="empty">No active weather cities saved yet.</div>{% endif %}
 <form method="post" action="/predictions/cities" class="grid-form">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="active" value="1">
@@ -101,19 +115,6 @@ summary{display:flex;align-items:center}
 </div>
 <div class="wide"><button class="primary">Save Weather City</button></div>
 </form>
-{% if weather_cities %}<div class="tbl" style="margin-top:10px"><table><thead><tr><th>City</th><th>Station</th><th>Coords</th><th>Metrics</th><th>Window (PT)</th><th>Status</th><th>Action</th></tr></thead><tbody>
-{% for c in weather_cities %}<tr>
-<td>{{ c.city_name }}</td><td>{{ c.station_id }}</td><td>{{ c.lat }}, {{ c.lon }}</td>
-<td>{{ c.metrics|join(', ') }}</td><td>{{ c.window_pt }}</td>
-<td><span class="badge {{ 'b-ok' if c.active else 'b-pass' }}">{{ 'Active' if c.active else 'Disabled' }}</span></td>
-<td>{% if c.active %}<form method="post" action="/predictions/cities" style="margin:0">
-<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="city_name" value="{{ c.city_name }}">
-<input type="hidden" name="station_id" value="{{ c.station_id }}"><input type="hidden" name="lat" value="{{ c.lat }}">
-<input type="hidden" name="lon" value="{{ c.lon }}"><input type="hidden" name="window_pt" value="{{ c.window_pt }}">
-<input type="hidden" name="polymarket_query" value="{{ c.polymarket_query }}">
-{% for m in c.metrics %}<input type="hidden" name="metrics" value="{{ m }}">{% endfor %}
-<input type="hidden" name="active" value="0"><button>Disable</button></form>{% else %}<span class="na">—</span>{% endif %}</td>
-</tr>{% endfor %}</tbody></table></div>{% endif %}
 </details>
 
 <form method="get" action="/predictions" class="filters">

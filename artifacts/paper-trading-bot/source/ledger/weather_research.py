@@ -276,15 +276,71 @@ def analyze_afd_with_ai(afd_text, *, mean_f, std_f, metric, client=None):
 
 _NUM = r"(-?\d+(?:\.\d+)?)"
 _DEG = r"(?:°\s*F|°F|°|\s*F\b)"
+_OPT_DEG = r"(?:\s*(?:°\s*F|°F|°|\bF\b))?"
+_NON_TEMP_RE = re.compile(
+    r"(?:%|\binch(?:es)?\b|\bin\.?\b|\bmm\b|\bcm\b|\bmph\b|\$|\bpts?\b|\bpoints?\b|\bgoals?\b|\byards?\b|\bwins?\b|\brain\b|\bsnow\b)",
+    re.I,
+)
 
 
 def parse_temp_bucket(label):
-    """Parse common Polymarket temperature labels into (label, low_inc, high_exc) or None."""
+    """Parse Polymarket temperature labels (with or without °F) into (label, low_inc, high_exc) or None."""
     if not isinstance(label, str) or not label.strip():
         return None
     s = label.strip()
+    if _NON_TEMP_RE.search(s):
+        return None
 
-    # 1. Inclusive integer-degree range: "64-65°F", "64°F to 65°F", "between 64 and 65°F"
+    # 1. Exact unit-less or °F standalone bucket labels (Polymarket US style: "57 or below", "58 to 59", "66 or higher", "65")
+    # 1a. Standalone inclusive range: "58 to 59", "58-59", "58°F to 59°F", "58-59°F", "between 58 and 59"
+    m = re.fullmatch(
+        rf"(?:between\s+)?{_NUM}{_OPT_DEG}\s*(?:-|–|—|\bto\b|\band\b)\s*{_NUM}{_OPT_DEG}",
+        s,
+        re.I,
+    )
+    if m:
+        lo, hi = float(m.group(1)), float(m.group(2))
+        if lo < hi:
+            return (s, lo, hi + 1.0)
+        return None
+
+    # 1b. Standalone upper tail inclusive: "66 or higher", "66 or above", "66°F or higher", "66+", ">= 66"
+    m = re.fullmatch(
+        rf"(?:>=\s*{_NUM}{_OPT_DEG}|{_NUM}(?:{_OPT_DEG}\s*(?:or\s+(?:higher|above|more)|\+)|\+{_OPT_DEG}))",
+        s,
+        re.I,
+    )
+    if m:
+        val = float(m.group(1) if m.group(1) is not None else m.group(2))
+        return (s, val, None)
+
+    # 1c. Standalone upper tail strict: "above 65", "over 65", "> 65", "Above 65°F"
+    m = re.fullmatch(rf"(?:\b(?:above|over|higher\s+than|more\s+than)\b|>)\s*{_NUM}{_OPT_DEG}", s, re.I)
+    if m:
+        return (s, float(m.group(1)) + 1.0, None)
+
+    # 1d. Standalone lower tail inclusive: "57 or below", "57 or lower", "57°F or below", "<= 57"
+    m = re.fullmatch(
+        rf"(?:<=\s*{_NUM}{_OPT_DEG}|{_NUM}{_OPT_DEG}\s*or\s+(?:below|lower|less))",
+        s,
+        re.I,
+    )
+    if m:
+        val = float(m.group(1) if m.group(1) is not None else m.group(2))
+        return (s, None, val + 1.0)
+
+    # 1e. Standalone lower tail strict: "below 58", "under 58", "< 58", "Below 60°F"
+    m = re.fullmatch(rf"(?:\b(?:below|under|lower\s+than|less\s+than)\b|<)\s*{_NUM}{_OPT_DEG}", s, re.I)
+    if m:
+        return (s, None, float(m.group(1)))
+
+    # 1f. Standalone single degree: "65°F", "65 F", or bare integer "65"
+    m = re.fullmatch(rf"(?:exactly\s+)?(-?\d+)(?:\s*(?:°\s*F|°F|°|\bF\b))?", s, re.I)
+    if m:
+        val = float(m.group(1))
+        return (s, val, val + 1.0)
+
+    # 2. Embedded °F expressions inside longer Polymarket question titles
     m = re.search(
         rf"(?<!\d){_NUM}\s*(?:°\s*F|°)?\s*(?:-|–|—|\bto\b|\band\b)\s*{_NUM}\s*{_DEG}",
         s,
@@ -296,7 +352,6 @@ def parse_temp_bucket(label):
             return (s, lo, hi + 1.0)
         return None
 
-    # 2. Upper tail inclusive: "66°F or higher", "66°F or above", "66°F or more", "66°F+", ">= 66°F"
     m = re.search(
         rf"(?:>=\s*{_NUM}\s*{_DEG}|(?<!\d){_NUM}\s*(?:{_DEG}\s*(?:or\s+(?:higher|above|more)|\+)|\+\s*{_DEG}))",
         s,
@@ -306,12 +361,10 @@ def parse_temp_bucket(label):
         val = float(m.group(1) if m.group(1) is not None else m.group(2))
         return (s, val, None)
 
-    # 3. Upper tail strict: "Above 65°F", "Over 65°F", "Higher than 65°F", "> 65°F"
     m = re.search(rf"(?:\b(?:above|over|higher\s+than|more\s+than)\b|>)\s*{_NUM}\s*{_DEG}", s, re.I)
     if m:
         return (s, float(m.group(1)) + 1.0, None)
 
-    # 4. Lower tail inclusive: "59°F or below", "59°F or lower", "59°F or less", "<= 59°F"
     m = re.search(
         rf"(?:<=\s*{_NUM}\s*{_DEG}|(?<!\d){_NUM}\s*{_DEG}\s*or\s+(?:below|lower|less))",
         s,
@@ -321,12 +374,10 @@ def parse_temp_bucket(label):
         val = float(m.group(1) if m.group(1) is not None else m.group(2))
         return (s, None, val + 1.0)
 
-    # 5. Lower tail strict: "Below 60°F", "Under 60°F", "Lower than 60°F", "< 60°F"
     m = re.search(rf"(?:\b(?:below|under|lower\s+than|less\s+than)\b|<)\s*{_NUM}\s*{_DEG}", s, re.I)
     if m:
         return (s, None, float(m.group(1)))
 
-    # 6. Single discrete degree: "65°F" (only when clearly a temperature, not a bare number)
     m = re.search(rf"(?<!\d){_NUM}\s*(?:°\s*F|°F|\s+F\b)", s, re.I)
     if m:
         val = float(m.group(1))
@@ -404,7 +455,6 @@ def run_weather_cycle(conn, *, target_date=None, now=None, nws_fetcher=None, om_
 
     nws_fn = nws_fetcher or (lambda lat, lon, td: fetch_nws_forecast(lat, lon, target_date=td))
     om_fn = om_fetcher or (lambda lat, lon, td: fetch_open_meteo_models(lat, lon, td))
-    poly_fn = poly_fetcher or (lambda query: pred_venues.fetch_polymarket_markets(query=query, us=True))
 
     cities = list_weather_cities(conn, active_only=True)
     weather_cache = {}
@@ -503,7 +553,15 @@ def run_weather_cycle(conn, *, target_date=None, now=None, nws_fetcher=None, om_
 
             query = city.get("polymarket_query") or city_name
             try:
-                markets = poly_fn(query) or []
+                if poly_fetcher is not None:
+                    markets = poly_fetcher(query) or []
+                else:
+                    markets = pred_venues.fetch_polymarket_weather_markets(
+                        station_id=station_id,
+                        metric=metric,
+                        target_date=tdate,
+                        query=query,
+                    ) or []
             except Exception:
                 markets = []
 
@@ -520,9 +578,10 @@ def run_weather_cycle(conn, *, target_date=None, now=None, nws_fetcher=None, om_
                 if bucket[0] in seen_labels:
                     continue
                 seen_labels.add(bucket[0])
-                fee_est = float(mkt.get("fee_est") or 0.0)
-                if not _finite(fee_est) or fee_est < 0:
-                    fee_est = 0.0
+                if mkt.get("fee_est") is not None and _finite(mkt.get("fee_est")) and float(mkt.get("fee_est")) >= 0:
+                    fee_est = float(mkt.get("fee_est"))
+                else:
+                    fee_est = pred_venues.polymarket_us_taker_fee(ask)
                 parsed_buckets.append({
                     "spec": bucket,
                     "label": bucket[0],

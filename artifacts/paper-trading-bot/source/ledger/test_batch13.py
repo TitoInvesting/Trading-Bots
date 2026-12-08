@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import dashboard
+import pred_venues
 import predictions
 import service
 import setup_paper as sp
@@ -120,8 +121,162 @@ class WeatherResearchUnitTests(unittest.TestCase):
         self.assertEqual(wr.parse_temp_bucket("Below 60°F"), ("Below 60°F", None, 60.0))
         self.assertEqual(wr.parse_temp_bucket("65°F"), ("65°F", 65.0, 66.0))
 
-        for bad in ("", "   ", None, "Yes", "Rainy day", "Will BTC hit 100k?", "50-60% chance", "65-64°F"):
+        for bad in ("", "   ", None, "Yes", "Rainy day", "Will BTC hit 100k?", "50-60% chance", "65-64°F",
+                    "0.5 inches or more", "1.25 in or below", "Lakers +5"):
             self.assertIsNone(wr.parse_temp_bucket(bad), f"Expected None for {bad!r}")
+
+    def test_parse_temp_bucket_polymarket_us_unitless_labels(self):
+        self.assertEqual(wr.parse_temp_bucket("57 or below"), ("57 or below", None, 58.0))
+        self.assertEqual(wr.parse_temp_bucket("57 or lower"), ("57 or lower", None, 58.0))
+        self.assertEqual(wr.parse_temp_bucket("below 58"), ("below 58", None, 58.0))
+        self.assertEqual(wr.parse_temp_bucket("under 58"), ("under 58", None, 58.0))
+        self.assertEqual(wr.parse_temp_bucket("<= 57"), ("<= 57", None, 58.0))
+        self.assertEqual(wr.parse_temp_bucket("58 to 59"), ("58 to 59", 58.0, 60.0))
+        self.assertEqual(wr.parse_temp_bucket("58-59"), ("58-59", 58.0, 60.0))
+        self.assertEqual(wr.parse_temp_bucket("66 or higher"), ("66 or higher", 66.0, None))
+        self.assertEqual(wr.parse_temp_bucket("66 or above"), ("66 or above", 66.0, None))
+        self.assertEqual(wr.parse_temp_bucket("66+"), ("66+", 66.0, None))
+        self.assertEqual(wr.parse_temp_bucket("above 65"), ("above 65", 66.0, None))
+        self.assertEqual(wr.parse_temp_bucket(">= 66"), (">= 66", 66.0, None))
+        self.assertEqual(wr.parse_temp_bucket("65"), ("65", 65.0, 66.0))
+
+    def test_polymarket_us_taker_fee_and_climate_events_reader(self):
+        self.assertEqual(pred_venues.polymarket_us_taker_fee(0.5), 0.0275)
+        self.assertEqual(pred_venues.polymarket_us_taker_fee(0.0), 0.0)
+        self.assertEqual(pred_venues.polymarket_us_taker_fee(1.0), 0.0)
+
+        climate_payload = {
+            "events": [
+                {
+                    "slug": "rain-sfo-2026-12-09",
+                    "title": "San Francisco rain Dec 9",
+                    "active": True,
+                    "closed": False,
+                    "endDate": "2026-12-10T07:59:00Z",
+                    "markets": [
+                        {"slug": "rain-sfo-05", "title": "0.5 inches or more",
+                         "marketSides": [{"description": "Yes", "long": True, "price": "0.30"}]},
+                    ],
+                },
+                {
+                    "slug": "nba-lal-bos-2026-12-09",
+                    "title": "Lakers vs Celtics",
+                    "active": True,
+                    "closed": False,
+                    "endDate": "2026-12-10T03:00:00Z",
+                    "markets": [
+                        {"slug": "nba-lal", "title": "Lakers",
+                         "marketSides": [{"description": "Yes", "long": True, "price": "0.52"}]},
+                    ],
+                },
+                {
+                    "slug": "temp-sfohigh-2026-12-09",
+                    "title": "San Francisco High Temperature Dec 9",
+                    "active": True,
+                    "closed": False,
+                    "endDate": "2026-12-10T07:59:00Z",
+                    "markets": [
+                        {
+                            "slug": "temp-sfohigh-2026-12-09-57-below",
+                            "title": "57 or below",
+                            "marketSides": [
+                                {"description": "Yes", "long": True, "quote": {"value": "0.35"}, "price": "0.15"},
+                                {"description": "No", "long": False, "price": "0.84"},
+                            ],
+                        },
+                        {
+                            "slug": "temp-sfohigh-2026-12-09-58-59",
+                            "title": "58 to 59",
+                            "marketSides": [
+                                {"description": "Yes", "long": True, "price": "0.24"},
+                                {"description": "No", "long": False, "quote": {"value": "0.78"}},
+                            ],
+                        },
+                        {
+                            "slug": "temp-sfohigh-2026-12-09-66-higher",
+                            "title": "66 or higher",
+                            "marketSides": [
+                                {"description": "Yes", "long": True, "price": "0.12"},
+                                {"description": "No", "long": False, "price": "0.90"},
+                            ],
+                        },
+                    ],
+                },
+                {
+                    "slug": "temp-nychigh-2026-12-07",
+                    "title": "New York High Temperature Dec 7",
+                    "active": True,
+                    "closed": False,
+                    "endDate": "2026-12-08T04:59:00Z",
+                    "markets": [
+                        {
+                            "slug": "temp-nychigh-2026-12-07-66-higher",
+                            "title": "66 or higher",
+                            "marketSides": [
+                                {"description": "Yes", "long": True, "price": "0.40"},
+                                {"description": "No", "long": False, "price": "0.62"},
+                            ],
+                        },
+                    ],
+                },
+            ]
+        }
+
+        def fake_opener(req, timeout=15):
+            self.assertEqual(
+                req.full_url,
+                "https://gateway.polymarket.us/v1/events?active=true&closed=false&limit=100&categories=climate",
+            )
+            return _json_response(climate_payload)
+
+        sfo = pred_venues.fetch_polymarket_weather_markets(
+            station_id="KSFO", metric="high", target_date="2026-12-09", opener=fake_opener
+        )
+        self.assertEqual(len(sfo), 3)
+        self.assertEqual([m["title"] for m in sfo], ["57 or below", "58 to 59", "66 or higher"])
+        # Prefers quote.value over price when present, falls back to price
+        self.assertEqual(sfo[0]["yes_ask"], 0.35)
+        self.assertEqual(sfo[0]["no_ask"], 0.84)
+        self.assertEqual(sfo[1]["yes_ask"], 0.24)
+        self.assertEqual(sfo[1]["no_ask"], 0.78)
+        self.assertEqual(sfo[0]["close_time"], "2026-12-10T07:59:00Z")
+        self.assertTrue(all(m["platform"] == "polymarket_us" for m in sfo))
+
+        # Verify rain & sports events are excluded even when querying broadly
+        all_temp = pred_venues.fetch_polymarket_weather_markets(opener=fake_opener)
+        self.assertTrue(all(m["ticker"].startswith("temp-") for m in all_temp))
+        self.assertEqual(len(all_temp), 4)
+
+        # End-to-end run_weather_cycle with default poly_fetcher=None uses fetch_polymarket_weather_markets + taker fee
+        wr.save_weather_city(
+            self.conn,
+            city_name="San Francisco",
+            station_id="KSFO",
+            lat=37.6213,
+            lon=-122.3790,
+            metrics=("high",),
+            window_pt="19:00-20:00",
+            now="2026-12-07T01:00:00Z",
+        )
+        _set_poly_rules(self.conn, market_type="weather_high", checked_on="2026-12-06")
+        with patch("pred_venues.fetch_polymarket_weather_markets", return_value=sfo) as mock_fetch:
+            res = wr.run_weather_cycle(
+                self.conn,
+                target_date="2026-12-09",
+                now="2026-12-07T21:00:00Z",
+                nws_fetcher=lambda lat, lon, td: {"high": 58.8, "low": 49.0, "afd_text": ""},
+                om_fetcher=lambda lat, lon, td: {
+                    "gfs_seamless": {"high": 58.6, "low": 49.0},
+                    "ecmwf_ifs025": {"high": 59.0, "low": 49.0},
+                },
+            )
+        mock_fetch.assert_called_once_with(
+            station_id="KSFO", metric="high", target_date="2026-12-09", query="San Francisco"
+        )
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["action"], "bet")
+        self.assertEqual(res[0]["outcome_label"], "58 to 59")
+        self.assertEqual(res[0]["fee_est"], pred_venues.polymarket_us_taker_fee(0.24))
 
     def test_combine_forecasts_and_afd_ai_review_clamp_and_fallback(self):
         self.assertIsNone(wr.combine_forecasts({"nws": None, "gfs": float("nan")}))
@@ -403,6 +558,7 @@ class WeatherDashboardTests(unittest.TestCase):
         self.assertIn("Research Details", html)
         self.assertIn("65.0°F", html)
         self.assertIn("badge b-ok", html)
+        self.assertIn(">Remove</button>", html)
 
 
 if __name__ == "__main__":

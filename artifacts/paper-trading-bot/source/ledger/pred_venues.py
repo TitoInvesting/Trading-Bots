@@ -105,6 +105,100 @@ def fetch_polymarket_markets(*, query=None, us=True, opener=None, timeout=15):
     return result
 
 
+def polymarket_us_taker_fee(ask):
+    """Polymarket US Tier 1 app/web taker fee schedule (effective Nov 25, 2026)."""
+    price = parse_price(ask)
+    if price is None:
+        raise ValueError("ask must be a price in [0, 1]")
+    if 0 < price < 1:
+        return round(0.11 * price * (1.0 - price), 4)
+    return 0.0
+
+
+def _side_price(side):
+    if not isinstance(side, dict):
+        return None
+    quote = side.get("quote")
+    if isinstance(quote, dict):
+        val = parse_price(quote.get("value"))
+        if val is not None:
+            return val
+    return parse_price(side.get("price"))
+
+
+def fetch_polymarket_weather_markets(*, station_id=None, metric="high", target_date=None,
+                                     query=None, opener=None, timeout=15):
+    """Read-only Polymarket US climate events reader for daily temperature markets."""
+    if metric not in ("high", "low"):
+        raise ValueError("metric must be 'high' or 'low'")
+    url = "https://gateway.polymarket.us/v1/events?active=true&closed=false&limit=100&categories=climate"
+    payload = _get(url, opener, timeout)
+    events = payload.get("events") if isinstance(payload, dict) else payload
+    if not isinstance(events, list) or any(not isinstance(ev, dict) for ev in events):
+        raise ValueError("invalid public events response")
+
+    temp_events = []
+    for ev in events:
+        if ev.get("closed") is True or ev.get("active") is False or ev.get("archived") is True:
+            continue
+        slug = str(ev.get("slug") or "").strip()
+        if not slug.lower().startswith("temp-"):
+            continue
+        temp_events.append(ev)
+
+    code = station_id.strip()[-3:].lower() if isinstance(station_id, str) and len(station_id.strip()) >= 3 else ""
+    q_low = query.strip().lower() if isinstance(query, str) and query.strip() else ""
+    tdate = str(target_date).strip() if target_date else ""
+
+    matched = []
+    if code and tdate:
+        exact_slug = f"temp-{code}{metric}-{tdate}"
+        matched = [ev for ev in temp_events if str(ev.get("slug") or "").strip().lower() == exact_slug]
+
+    if not matched:
+        for ev in temp_events:
+            slug_l = str(ev.get("slug") or "").strip().lower()
+            title_l = str(ev.get("title") or "").strip().lower()
+            hay = f"{slug_l} {title_l}"
+            if tdate and tdate not in hay:
+                continue
+            if code or q_low:
+                if (code and code in hay) or (q_low and q_low in hay):
+                    matched.append(ev)
+            else:
+                matched.append(ev)
+
+    result = []
+    for ev in matched:
+        close_time = ev.get("endDate")
+        for m in ev.get("markets") or []:
+            if not isinstance(m, dict):
+                continue
+            if m.get("closed") is True or m.get("active") is False or m.get("archived") is True:
+                continue
+            yes_ask = None
+            no_ask = None
+            for side in m.get("marketSides") or []:
+                if not isinstance(side, dict):
+                    continue
+                desc = str(side.get("description") or "").strip().lower()
+                is_long = side.get("long")
+                price = _side_price(side)
+                if desc == "yes" or is_long is True:
+                    yes_ask = price
+                elif desc == "no" or is_long is False:
+                    no_ask = price
+            result.append(dict(
+                platform="polymarket_us",
+                ticker=m.get("slug"),
+                title=m.get("title") or m.get("question") or "",
+                close_time=close_time,
+                yes_ask=yes_ask,
+                no_ask=no_ask,
+            ))
+    return result
+
+
 def kalshi_taker_fee(ask):
     price = parse_price(ask)
     if price is None:
