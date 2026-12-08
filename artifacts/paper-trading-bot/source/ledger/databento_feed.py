@@ -66,6 +66,32 @@ def _post_form(url, params, *, api_key=None, opener=None, timeout=20, max_bytes=
         raise RuntimeError("Databento request failed") from None
 
 
+def _get_query(url, params, *, api_key=None, opener=None, timeout=20, max_bytes=None):
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be a positive finite number")
+    headers = _auth_header(api_key)
+    query = urllib.parse.urlencode(params)
+    full_url = f"{url}?{query}" if query else url
+    req = urllib.request.Request(full_url, headers=headers, method="GET")
+    open_fn = opener or urllib.request.build_opener(_NoRedirect()).open
+    try:
+        with open_fn(req, timeout=timeout) as resp:
+            if max_bytes is not None:
+                raw = resp.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    raise ValueError("oversized Databento response")
+            else:
+                raw = resp.read()
+            return raw.decode("utf-8")
+    except urllib.error.HTTPError as err:
+        code = err.code
+        err.close()
+        raise RuntimeError(f"Databento HTTP {code}") from None
+    except ValueError:
+        raise
+    except Exception:
+        raise RuntimeError("Databento request failed") from None
+
 def estimate_cost(databento_symbol, schema, start, end, *, dataset="GLBX.MDP3", stype_in="continuous",
                   api_key=None, opener=None, timeout=20) -> float:
     """Query Databento metadata.get_cost (free) and return estimated USD cost as float."""
@@ -190,6 +216,16 @@ def save_bars_csv(path, instrument, bars):
     with open(path, "w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["instrument", "ts", "o", "h", "l", "c"])
+        def dataset_range(dataset="GLBX.MDP3", *, api_key=None, opener=None, timeout=20) -> dict:
+            """Query free Databento metadata.get_dataset_range and return {'start': iso_utc, 'end': iso_utc}."""
+            text = _get_query(
+                DATASET_RANGE_URL,
+                {"dataset": dataset},
+                api_key=api_key,
+                opener=opener,
+                timeout=timeout,
+                max_bytes=1_000_000,
+            )
         for b in bars:
             writer.writerow([instrument, b["ts"], b["o"], b["h"], b["l"], b["c"]])
 
@@ -270,7 +306,7 @@ def _parse_utc(ts_iso):
 
 def dataset_range(dataset="GLBX.MDP3", *, api_key=None, opener=None, timeout=20) -> dict:
     """Query free Databento metadata.get_dataset_range and return {'start': iso_utc, 'end': iso_utc}."""
-    text = _post_form(
+    text = _get_query(
         DATASET_RANGE_URL,
         {"dataset": dataset},
         api_key=api_key,
