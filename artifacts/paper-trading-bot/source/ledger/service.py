@@ -184,7 +184,7 @@ class UnifiedPaperRunner:
                     results["weather"] = self._weather_runner(self.conn)
                 elif weather_research.list_weather_cities(self.conn, active_only=True):
                     results["weather"] = weather_research.run_weather_cycle(
-                        self.conn, ai_client=_weather_ai_client()
+                        self.conn, ai_client=_weather_ai_client(), force=True 
                     )
             except Exception as exc:
                 err = f"weather: {exc!r}"
