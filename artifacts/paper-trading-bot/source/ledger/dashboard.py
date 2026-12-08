@@ -7,7 +7,7 @@ Security (minimum, not final): one login token from the DASH_TOKEN environment v
 """
 import hmac
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import json
 import os
@@ -294,6 +294,43 @@ def _to_la(ts):
     except (TypeError, ValueError):
         return str(ts)
 
+def _to_la_12h(ts):
+    """'2026-12-09T07:59:00Z' -> 'Dec 08, 11:59 PM PST' in 12-hr PST/PDT format."""
+    if not ts:
+        return "n/a"
+    try:
+        s = str(ts).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        d = datetime.fromisoformat(s)
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        la = d.astimezone(ZoneInfo("America/Los_Angeles"))
+        t = la.strftime("%I:%M %p").lstrip("0")
+        return f"{la.strftime('%b %d')}, {t} {la.strftime('%Z')}"
+    except (TypeError, ValueError):
+        return str(ts)
+
+
+def _when_to_bet_pst(window_pt, target_date=None):
+    """'19:00-20:00' + '2026-12-09' -> 'Dec 08, 7:00 PM – 8:00 PM PST'."""
+    raw = str(window_pt or "19:00-20:00").strip()
+    tz = ZoneInfo("America/Los_Angeles")
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})", raw)
+    if not m:
+        return f"{target_date} · {raw} PST" if target_date else f"{raw} PST"
+    h1, m1, h2, m2 = (int(x) for x in m.groups())
+    try:
+        base = datetime.strptime(str(target_date), "%Y-%m-%d").date() if target_date else datetime.now(tz).date()
+        bet_date = base - timedelta(days=1) if (target_date and h1 >= 12) else base
+        dt1 = datetime(bet_date.year, bet_date.month, bet_date.day, h1, m1, tzinfo=tz)
+        dt2 = datetime(bet_date.year, bet_date.month, bet_date.day, h2, m2, tzinfo=tz)
+        t1 = dt1.strftime("%I:%M %p").lstrip("0")
+        t2 = dt2.strftime("%I:%M %p").lstrip("0")
+        return f"{dt1.strftime('%b %d')}, {t1} – {t2} {dt1.strftime('%Z')}"
+    except ValueError:
+        return f"{target_date} · {raw} PST" if target_date else f"{raw} PST"
+
 
 def _last_backup(folder):
     path = os.path.join(folder, "manifest.jsonl")
@@ -348,6 +385,8 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
     app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict",
                       SESSION_COOKIE_SECURE=(os.environ.get("DASH_SECURE_COOKIE") == "1"))
     app.jinja_env.filters["la"] = _to_la
+    app.jinja_env.filters["la12"] = _to_la_12h
+    app.jinja_env.filters["when_pst"] = _when_to_bet_pst
     app.jinja_env.filters["usd"] = lambda c: ("-" if c < 0 else "+" if c > 0 else "") + "$" + format(abs(c) / 100, ",.2f")
 
     def db():
