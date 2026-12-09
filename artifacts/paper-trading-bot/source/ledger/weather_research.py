@@ -386,6 +386,17 @@ def parse_temp_bucket(label):
     return None
 
 
+def _window_start_minutes(window_pt):
+    raw = (window_pt or "").strip()
+    m = re.match(r"^\s*(\d{1,2}):(\d{2})\s*-", raw)
+    if not m:
+        return None
+    h, mins = int(m.group(1)), int(m.group(2))
+    if 0 <= h <= 23 and 0 <= mins <= 59:
+        return h * 60 + mins
+    return None
+
+
 def _default_target_date(now_dt):
     la_now = now_dt.astimezone(LA_TZ)
     day = la_now.date() + timedelta(days=1) if la_now.hour >= 12 else la_now.date()
@@ -473,6 +484,22 @@ def run_weather_cycle(conn, *, target_date=None, now=None, nws_fetcher=None, om_
             student = f"weather_{metric}_meteorologist"
             market_type = f"weather_{metric}"
             event_id = f"weather:{metric}:{station_id}:{tdate}"
+
+            la_now = now_dt.astimezone(LA_TZ)
+            today_pt = la_now.date().isoformat()
+            if not force and target_date is None and tdate > today_pt:
+                start_min = _window_start_minutes(city.get("window_pt"))
+                if start_min is not None and (la_now.hour * 60 + la_now.minute) < start_min:
+                    results.append({
+                        "city_name": city_name,
+                        "station_id": station_id,
+                        "metric": metric,
+                        "target_date": tdate,
+                        "event_id": event_id,
+                        "action": "skipped",
+                        "reason": f"waiting for {city.get('window_pt') or '19:00-20:00'} PT window",
+                    })
+                    continue
 
             if not force and _already_logged_event(conn, event_id):
                 results.append({
