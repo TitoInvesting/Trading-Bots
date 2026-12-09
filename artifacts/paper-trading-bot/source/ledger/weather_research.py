@@ -456,6 +456,12 @@ def run_weather_cycle(conn, *, target_date=None, now=None, nws_fetcher=None, om_
     nws_fn = nws_fetcher or (lambda lat, lon, td: fetch_nws_forecast(lat, lon, target_date=td))
     om_fn = om_fetcher or (lambda lat, lon, td: fetch_open_meteo_models(lat, lon, td))
 
+    if poly_fetcher is None:
+        try:
+            auto_resolve_weather_predictions(conn, now=now_iso)
+        except Exception:
+            pass
+
     cities = list_weather_cities(conn, active_only=True)
     weather_cache = {}
     results = []
@@ -702,3 +708,57 @@ def latest_weather_summaries(conn, now=None):
         _, live_rule = _resolve_rule_platform(conn, rec.get("market_type", f"weather_{rec.get('metric', 'high')}"), now_iso)
         latest[key] = dict(rec, id=row_id, scanned_ts=ts, rule_status=live_rule)
     return list(latest.values())
+
+
+def auto_resolve_weather_predictions(conn, *, now=None, settlement_fetcher=None):
+    """Auto-resolve past Pending Polymarket weather predictions once settled."""
+    now_dt = _now_dt(now)
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    today_pt = now_dt.astimezone(LA_TZ).date().isoformat()
+    fetcher = settlement_fetcher or pred_venues.fetch_polymarket_weather_settlement
+
+    pending = [
+        r for r in predictions.list_predictions(conn)
+        if r.get("status") == "Pending"
+        and r.get("platform") in ("polymarket_us", "polymarket")
+        and str(r.get("event_id") or "").startswith("weather:")
+    ]
+    seen = set()
+    resolved = []
+    for r in pending:
+        event_id = r["event_id"]
+        platform = r["platform"]
+        if (event_id, platform) in seen:
+            continue
+        seen.add((event_id, platform))
+        parts = event_id.split(":")
+        if len(parts) != 4:
+            continue
+        _, metric, station_id, tdate = parts
+        if metric not in ("high", "low") or tdate >= today_pt:
+            continue
+        try:
+            res = fetcher(station_id=station_id, metric=metric, target_date=tdate)
+        except Exception:
+            continue
+        if not isinstance(res, dict) or not res.get("winning_outcome"):
+            continue
+        raw_winner = str(res["winning_outcome"]).strip()
+        bucket = parse_temp_bucket(raw_winner)
+        winning_outcome = bucket[0] if bucket else raw_winner
+        official_val = f"polymarket_us:{res.get('market_slug') or res.get('event_slug') or ''}"
+        predictions.resolve_event(
+            conn,
+            event_id=event_id,
+            platform=platform,
+            winning_outcome=winning_outcome,
+            official_value=official_val,
+            now=now_iso,
+        )
+        resolved.append({
+            "event_id": event_id,
+            "platform": platform,
+            "winning_outcome": winning_outcome,
+            "official_value": official_val,
+        })
+    return resolved

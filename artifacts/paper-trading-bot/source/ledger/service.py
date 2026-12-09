@@ -469,6 +469,17 @@ def main(argv):
             sys.exit("BARS_CSV not set: no live feed exists yet (see market_data.py)")
         conn = sp.init_db(DB)
         build_runner(conn, md.load_csv(path)).run_forever(float(os.environ.get("RUN_INTERVAL", "60")))
+    elif cmd == "weather-resolve":
+        import weather_research
+        conn = sp.init_db(DB)
+        try:
+            resolved = weather_research.auto_resolve_weather_predictions(conn)
+        finally:
+            conn.close()
+        if not resolved:
+            print("No settled past weather predictions ready to resolve.")
+        for r in resolved:
+            print(f"RESOLVED {r['event_id']} ({r['platform']}): {r['winning_outcome']} [{r['official_value']}]")
     elif cmd == "weather-scan":
         import weather_research
         conn = sp.init_db(DB)

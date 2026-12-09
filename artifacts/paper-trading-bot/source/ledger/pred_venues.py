@@ -231,3 +231,89 @@ def best_venue(student_prob, quotes, *, min_edge=0.03):
     best = next((q for q in ranked if q["ask"] > 0 and q["net_cost"] < 1
                  and (q["edge"] >= threshold or math.isclose(q["edge"], threshold, rel_tol=0, abs_tol=1e-12))), None)
     return dict(best=best, ranked=ranked, warning=WARNING)
+
+
+def _is_yes_settled(payload):
+    if not isinstance(payload, dict):
+        return False
+    for key in ("settlement", "settlementPrice", "settlement_price", "price"):
+        val = _amount(payload.get(key))
+        if val is not None and val >= 0.99:
+            return True
+    outcome = str(payload.get("outcome") or payload.get("winningOutcome") or "").strip().lower()
+    if outcome == "yes":
+        return True
+    return False
+
+
+def fetch_polymarket_weather_settlement(*, station_id, metric="high", target_date,
+                                        opener=None, timeout=15):
+    """Read-only lookup of the winning Polymarket US weather bracket for a past target_date."""
+    if metric not in ("high", "low"):
+        raise ValueError("metric must be 'high' or 'low'")
+    code = station_id.strip()[-3:].lower() if isinstance(station_id, str) and len(station_id.strip()) >= 3 else ""
+    tdate = str(target_date or "").strip()
+    if not code or not tdate:
+        return None
+    exact_slug = f"temp-{code}{metric}-{tdate}"
+
+    ev = None
+    try:
+        data = _get(f"https://gateway.polymarket.us/v1/events/slug/{urllib.parse.quote(exact_slug)}", opener, timeout)
+        if isinstance(data, dict):
+            ev = data.get("event") if isinstance(data.get("event"), dict) else data
+    except Exception:
+        ev = None
+
+    if not ev or not isinstance(ev.get("markets"), list):
+        try:
+            payload = _get("https://gateway.polymarket.us/v1/events?closed=true&limit=100&categories=climate", opener, timeout)
+            events = payload.get("events") if isinstance(payload, dict) else payload
+            if isinstance(events, list):
+                for row in events:
+                    if not isinstance(row, dict):
+                        continue
+                    slug_l = str(row.get("slug") or "").strip().lower()
+                    if slug_l == exact_slug or (slug_l.startswith("temp-") and code in slug_l and tdate in slug_l):
+                        ev = row
+                        break
+        except Exception:
+            return None
+
+    if not isinstance(ev, dict):
+        return None
+
+    winners = []
+    for m in ev.get("markets") or []:
+        if not isinstance(m, dict):
+            continue
+        m_slug = str(m.get("slug") or "").strip()
+        label = str(m.get("title") or m.get("question") or "").strip()
+        if not label:
+            continue
+        won = _is_yes_settled(m)
+        if not won and m.get("closed") is True:
+            for side in m.get("marketSides") or []:
+                if not isinstance(side, dict):
+                    continue
+                desc = str(side.get("description") or "").strip().lower()
+                if desc == "yes" or side.get("long") is True:
+                    if side.get("winner") is True or (_side_price(side) is not None and _side_price(side) >= 0.99):
+                        won = True
+                        break
+        if not won and m_slug:
+            try:
+                s_payload = _get(f"https://gateway.polymarket.us/v1/markets/{urllib.parse.quote(m_slug)}/settlement", opener, timeout)
+                won = _is_yes_settled(s_payload)
+            except Exception:
+                pass
+        if won:
+            winners.append((label, m_slug))
+
+    if len(winners) == 1:
+        return {
+            "winning_outcome": winners[0][0],
+            "market_slug": winners[0][1],
+            "event_slug": str(ev.get("slug") or exact_slug),
+        }
+    return None
