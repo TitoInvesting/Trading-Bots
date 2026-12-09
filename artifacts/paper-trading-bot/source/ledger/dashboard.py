@@ -313,48 +313,11 @@ def _to_la_12h(ts):
 
 
 def _when_to_bet_pst(window_pt, target_date=None):
-    """'19:00-20:00' + '2026-12-09' -> 'Dec 08, 7:00 PM – 8:00 PM PST'."""
-    raw = str(window_pt or "19:00-20:00").strip()
+    raw = (window_pt or "").strip()
+    if not raw:
+        return "n/a"
     tz = ZoneInfo("America/Los_Angeles")
-    m = re.fullmatch(r"(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})", raw)
-    def _previous_day_weather_summaries(conn, all_rows):
-        """Return latest weather_research card per (station_id, metric) from the previous day (PT)."""
-        tz = ZoneInfo("America/Los_Angeles")
-        yesterday_str = (datetime.now(tz).date() - timedelta(days=1)).isoformat()
-        status_by_event = {(r.get("event_id"), r.get("platform")): r.get("status", "Pending") for r in all_rows}
-        rows = conn.execute(
-            "SELECT id, ts, detail FROM log_events WHERE actor = 'weather_research' AND kind = 'signal' ORDER BY id DESC"
-        ).fetchall()
-        by_target = {}
-        by_scanned = {}
-        for row_id, ts, detail in rows:
-            if not detail:
-                continue
-            try:
-                rec = json.loads(detail)
-            except json.JSONDecodeError:
-                continue
-            if rec.get("record_type") != "weather_research":
-                continue
-            key = (rec.get("station_id"), rec.get("metric"))
-            enriched = dict(
-                rec,
-                id=row_id,
-                scanned_ts=ts,
-                status=status_by_event.get((rec.get("event_id"), rec.get("platform")), "Pending"),
-            )
-            if rec.get("target_date") == yesterday_str and key not in by_target:
-                by_target[key] = enriched
-            try:
-                s = str(ts).strip()
-                if s.endswith("Z"):
-                    s = s[:-1] + "+00:00"
-                scanned_pt = datetime.fromisoformat(s).astimezone(tz).date().isoformat()
-                if scanned_pt == yesterday_str and key not in by_scanned:
-                    by_scanned[key] = enriched
-            except (TypeError, ValueError):
-                pass
-        return list(by_target.values()) if by_target else list(by_scanned.values())
+    m = re.match(r"^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$", raw)
     if not m:
         return f"{target_date} · {raw} PST" if target_date else f"{raw} PST"
     h1, m1, h2, m2 = (int(x) for x in m.groups())
@@ -368,6 +331,46 @@ def _when_to_bet_pst(window_pt, target_date=None):
         return f"{dt1.strftime('%b %d')}, {t1} – {t2} {dt1.strftime('%Z')}"
     except ValueError:
         return f"{target_date} · {raw} PST" if target_date else f"{raw} PST"
+
+
+def _previous_day_weather_summaries(conn, all_rows):
+    """Return latest weather_research card per (station_id, metric) from the previous day (PT)."""
+    tz = ZoneInfo("America/Los_Angeles")
+    yesterday_str = (datetime.now(tz).date() - timedelta(days=1)).isoformat()
+    status_by_event = {(r.get("event_id"), r.get("platform")): r.get("status", "Pending") for r in all_rows}
+    rows = conn.execute(
+        "SELECT id, ts, detail FROM log_events WHERE actor = 'weather_research' AND kind = 'signal' ORDER BY id DESC"
+    ).fetchall()
+    by_target = {}
+    by_scanned = {}
+    for row_id, ts, detail in rows:
+        if not detail:
+            continue
+        try:
+            rec = json.loads(detail)
+        except json.JSONDecodeError:
+            continue
+        if rec.get("record_type") != "weather_research":
+            continue
+        key = (rec.get("station_id"), rec.get("metric"))
+        enriched = dict(
+            rec,
+            id=row_id,
+            scanned_ts=ts,
+            status=status_by_event.get((rec.get("event_id"), rec.get("platform")), "Pending"),
+        )
+        if rec.get("target_date") == yesterday_str and key not in by_target:
+            by_target[key] = enriched
+        try:
+            s = str(ts).strip()
+            if s.endswith("Z"):
+                s = s[:-1] + "+00:00"
+            scanned_pt = datetime.fromisoformat(s).astimezone(tz).date().isoformat()
+            if scanned_pt == yesterday_str and key not in by_scanned:
+                by_scanned[key] = enriched
+        except (TypeError, ValueError):
+            pass
+    return list(by_target.values()) if by_target else list(by_scanned.values())
 
 
 def _last_backup(folder):
