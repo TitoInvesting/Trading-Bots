@@ -151,10 +151,28 @@ class UnifiedPaperRunner:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f)
         os.replace(tmp, self.heartbeat_path)
-
+    def _ensure_conn(self):
+        try:
+            self.conn.execute("SELECT 1").fetchone()
+            if getattr(self.conn, "in_transaction", False):
+                self.conn.rollback()
+            return
+        except Exception:
+            pass
+        try:
+            self.conn.close()
+        except Exception:
+            pass
+        new_conn = sp.init_db(DB)
+        self.conn = new_conn
+        for sub in self.runners.values():
+            sub.conn = new_conn
+            if hasattr(sub, "feed") and getattr(sub.feed, "conn", None) is not None:
+                sub.feed.conn = new_conn
     def cycle(self):
         import alerts as al
         import ledger_chain as lc
+        self._ensure_conn()
         results = {}
         cycle_errors = []
         for name, sub in self.runners.items():
