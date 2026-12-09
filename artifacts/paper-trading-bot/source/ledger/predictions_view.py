@@ -6,9 +6,9 @@ TEMPLATE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="v
 .adv{background:rgba(255,180,84,.12);border:1px solid rgba(255,180,84,.55);border-left:4px solid var(--amber);color:var(--text);padding:12px 14px;border-radius:10px;margin:10px 0;font-weight:600}
 .adv b{color:var(--amber);letter-spacing:.05em}
 .badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:700;letter-spacing:.04em;white-space:nowrap}
-.b-ok{background:rgba(94,211,160,.14);color:var(--green);border:1px solid rgba(94,211,160,.45)}
+.b-ok,.b-won{background:rgba(94,211,160,.14);color:var(--green);border:1px solid rgba(94,211,160,.45)}
 .b-stale{background:rgba(255,180,84,.14);color:var(--amber);border:1px solid rgba(255,180,84,.45)}
-.b-missing{background:rgba(255,122,107,.14);color:var(--red);border:1px solid rgba(255,122,107,.45)}
+.b-missing,.b-lost{background:rgba(255,122,107,.14);color:var(--red);border:1px solid rgba(255,122,107,.45)}
 .b-bet{background:rgba(108,180,255,.14);color:var(--blue);border:1px solid rgba(108,180,255,.45)}
 .b-pass,.b-pend{background:var(--btn);color:var(--mut);border:1px solid var(--field)}
 .na{color:var(--mut)}
@@ -22,7 +22,6 @@ TEMPLATE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="v
 .kv div{display:flex;flex-direction:column;gap:2px}
 .kv div > span{font-size:11.5px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
 .kv strong{font-variant-numeric:tabular-nums}
-.kv .full{grid-column:1/-1}
 .why{color:var(--mut);font-size:13.5px;white-space:pre-wrap;margin:8px 0 0;border-top:1px solid var(--line);padding-top:8px}
 .empty{color:var(--mut);font-size:14px;padding:14px;border:1px dashed var(--line);border-radius:12px;margin-top:12px}
 .msg{background:var(--card);border:1px solid var(--blue);border-radius:10px;padding:10px 14px;margin:10px 0}
@@ -79,6 +78,40 @@ summary{display:flex;align-items:center}
 </div>
 {% else %}
 <div class="empty">No weather forecasts yet. Add a city below and click <b>Run Weather Research Now</b>.</div>
+{% endif %}
+
+<h2>Previous Day Predictions</h2>
+{% if prev_weather_summaries %}
+<div class="cards">
+{% for w in prev_weather_summaries %}
+<article class="card r-{{ w.action }}">
+  <div class="card-head">
+    <h3>{{ w.city_name }} <small>({{ w.station_id }})</small></h3>
+    <div class="badges">
+      <span class="badge b-{{ 'bet' if w.action == 'bet' else 'pass' }}">{{ w.action|upper }}</span>
+      <span class="badge {{ 'b-won' if w.status == 'Won' else 'b-lost' if w.status == 'Lost' else 'b-pend' }}">{{ w.status }}</span>
+    </div>
+  </div>
+  <div class="kv">
+    <div><span>Target Date</span><strong>{{ w.target_date }}</strong></div>
+    <div><span>{{ 'Daily High' if w.metric == 'high' else 'Daily Low' }}</span><strong>{% if w.mean_f is not none %}{{ '%.1f'|format(w.mean_f) }}°F{% else %}<em class="na">n/a</em>{% endif %}{% if w.outcome_label and w.outcome_label != 'unscored' %} · {{ w.outcome_label }}{% endif %}</strong></div>
+    <div><span>Closing Time</span><strong>{% if w.close_time %}{{ w.close_time|la12 }}{% else %}<em class="na">n/a</em>{% endif %}</strong></div>
+    <div><span>When to Bet</span><strong>{{ w.when_to_bet|when_pst(w.target_date) }}</strong></div>
+  </div>
+  <details style="margin-top:10px"><summary>Forecast &amp; Odds Details</summary>
+    <div class="kv" style="margin-top:8px">
+      <div><span>NWS</span><strong>{% if w.nws_f is not none %}{{ '%.1f'|format(w.nws_f) }}°F{% else %}<em class="na">n/a</em>{% endif %}</strong></div>
+      <div><span>GFS</span><strong>{% if w.gfs_f is not none %}{{ '%.1f'|format(w.gfs_f) }}°F{% else %}<em class="na">n/a</em>{% endif %}</strong></div>
+      <div><span>ECMWF</span><strong>{% if w.ecmwf_f is not none %}{{ '%.1f'|format(w.ecmwf_f) }}°F{% else %}<em class="na">n/a</em>{% endif %}</strong></div>
+      <div><span>YES Ask / Edge</span><strong>{% if w.market_ask %}{{ '%.1f'|format(w.market_ask * 100) }}¢{% else %}n/a{% endif %}{% if w.net_edge is not none %} ({{ '%+.1f'|format(w.net_edge * 100) }}%){% endif %}</strong></div>
+    </div>
+    {% if w.reason %}<p class="why">{{ w.reason }}</p>{% endif %}
+  </details>
+</article>
+{% endfor %}
+</div>
+{% else %}
+<div class="empty">No predictions recorded from the previous day yet.</div>
 {% endif %}
 
 <details style="margin-top:16px"><summary>Manage Weather Cities</summary>

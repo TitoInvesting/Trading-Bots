@@ -161,7 +161,7 @@ Severity <select name="severity">{% for s in severities %}<option>{{ s }}</optio
 <h2>Scorecards <small>(per strategy, per market; paper results)</small></h2>
 <p><a href="/scorecards">Open the full scorecards</a></p>
 {% for line in scores %}<p>{{ line }}</p>{% endfor %}
-<h2>Alerts</h2>{% if alerts %}<div class="tbl"><table>{% for x in alerts %}<tr><td>{{ x.ts }}</td><td class="{{ 'bad' if x.severity=='urgent' else '' }}">{{ x.severity }}</td><td>{{ x.title }}</td><td>{{ x.detail or '' }}</td></tr>{% endfor %}</table></div>{% else %}<p>None.</p>{% endif %}
+<h2>Alerts</h2>{% if alerts %}<div class="tbl"><table>{% for x in alerts %}<tr><td>{{ x.ts|la12 }}</td><td class="{{ 'bad' if x.severity=='urgent' else '' }}">{{ x.severity }}</td><td>{{ x.title }}</td><td>{{ x.detail or '' }}</td></tr>{% endfor %}</table></div>{% else %}<p>None.</p>{% endif %}
 <h2>Recent orders <small><a href="/decisions">see all decisions</a></small></h2><div class="tbl"><table><tr><th>Time</th><th>Bot</th><th>Order</th><th>Decision</th><th>Why</th></tr>
 {% for o in orders %}<tr><td>{{ o.ts }}</td><td>{{ o.proposed_by }}</td><td>{{ o.side }} {{ o.quantity|int }} {{ o.instrument }}</td>
 <td class="{{ 'ok' if o.decision=='approved' else 'bad' }}">{{ o.decision }}</td><td>{{ o.why }}</td></tr>{% endfor %}</table></div>
@@ -317,6 +317,44 @@ def _when_to_bet_pst(window_pt, target_date=None):
     raw = str(window_pt or "19:00-20:00").strip()
     tz = ZoneInfo("America/Los_Angeles")
     m = re.fullmatch(r"(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})", raw)
+    def _previous_day_weather_summaries(conn, all_rows):
+        """Return latest weather_research card per (station_id, metric) from the previous day (PT)."""
+        tz = ZoneInfo("America/Los_Angeles")
+        yesterday_str = (datetime.now(tz).date() - timedelta(days=1)).isoformat()
+        status_by_event = {(r.get("event_id"), r.get("platform")): r.get("status", "Pending") for r in all_rows}
+        rows = conn.execute(
+            "SELECT id, ts, detail FROM log_events WHERE actor = 'weather_research' AND kind = 'signal' ORDER BY id DESC"
+        ).fetchall()
+        by_target = {}
+        by_scanned = {}
+        for row_id, ts, detail in rows:
+            if not detail:
+                continue
+            try:
+                rec = json.loads(detail)
+            except json.JSONDecodeError:
+                continue
+            if rec.get("record_type") != "weather_research":
+                continue
+            key = (rec.get("station_id"), rec.get("metric"))
+            enriched = dict(
+                rec,
+                id=row_id,
+                scanned_ts=ts,
+                status=status_by_event.get((rec.get("event_id"), rec.get("platform")), "Pending"),
+            )
+            if rec.get("target_date") == yesterday_str and key not in by_target:
+                by_target[key] = enriched
+            try:
+                s = str(ts).strip()
+                if s.endswith("Z"):
+                    s = s[:-1] + "+00:00"
+                scanned_pt = datetime.fromisoformat(s).astimezone(tz).date().isoformat()
+                if scanned_pt == yesterday_str and key not in by_scanned:
+                    by_scanned[key] = enriched
+            except (TypeError, ValueError):
+                pass
+        return list(by_target.values()) if by_target else list(by_scanned.values())
     if not m:
         return f"{target_date} · {raw} PST" if target_date else f"{raw} PST"
     h1, m1, h2, m2 = (int(x) for x in m.groups())
@@ -653,6 +691,7 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
                            for name in students if not student or name == student]
             weather_cities = weather_research.list_weather_cities(conn, active_only=False)
             weather_summaries = weather_research.latest_weather_summaries(conn)
+            prev_weather_summaries = _previous_day_weather_summaries(conn, all_rows)
         finally:
             conn.close()
         return render_template_string(
@@ -660,7 +699,8 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
             selected_student=student, selected_action=action, csrf=session.get("csrf"),
             msg=session.pop("msg", None), poly_scan=session.get("poly_scan"),
             poly_scan_at=session.get("poly_scan_at"),
-            weather_cities=weather_cities, weather_summaries=weather_summaries)
+            weather_cities=weather_cities, weather_summaries=weather_summaries,
+            prev_weather_summaries=prev_weather_summaries)
 
     @app.route("/predictions/weather-scan", methods=["POST"])
     def predictions_weather_scan():
