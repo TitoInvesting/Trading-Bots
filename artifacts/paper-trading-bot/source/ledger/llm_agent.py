@@ -315,7 +315,20 @@ class LLMReviewBot:
         if spent_today_cents(conn) + worst > self.cfg["per_day_cents"]:
             return skip("daily model budget reached", spent_cents=round(spent_today_cents(conn), 3))
         try:
-            text, tin, tout = self.client.complete(prompt, self.cfg["max_output_tokens"])
+            if isinstance(self.client, TieredGeminiClient):
+                import instruments as _ins
+                is_complex = (
+                    os.environ.get("LLM_FORCE_COMPLEX") == "1"
+                    or p.get("risk_cents", 0) >= 2500
+                    or not _ins.SPECS.get(self.instrument, {}).get("fractional")
+                )
+                text, tin, tout = self.client.complete(
+                    prompt,
+                    self.cfg["max_output_tokens"],
+                    complexity="complex" if is_complex else "routine",
+                )
+            else:
+                text, tin, tout = self.client.complete(prompt, self.cfg["max_output_tokens"])
         except Exception as e:
             self._log(conn, ts, account_id, "error", f"model call failed: {type(e).__name__}", {})
             return skip("model call failed; entry skipped")

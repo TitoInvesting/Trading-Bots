@@ -27,7 +27,20 @@ def _wrap(bot, conn=None):
     import llm_agent as la
     try:
         provider = (os.environ.get("LLM_PROVIDER") or "anthropic").strip().lower()
-        client = la.make_client(conn=conn) if provider == "gemini-tiered" else la.make_client()
+        if provider == "gemini-tiered":
+            paid_client = (
+                la.GeminiClient(
+                    model=os.environ.get("GEMINI_PAID_MODEL", "gemini-4-neon"),
+                    api_key_env="GEMINI_PAID_API_KEY",
+                    tier="neon-paid",
+                )
+                if os.environ.get("GEMINI_PAID_API_KEY")
+                else None
+            )
+            cap_cents = int(os.environ.get("GEMINI_MONTHLY_PAID_CAP_CENTS", "900"))
+            client = la.make_client(conn=conn, paid_client=paid_client, monthly_paid_cap_cents=cap_cents)
+        else:
+            client = la.make_client()
     except Exception as e:
         print("LLM review requested but unavailable:", e, "- entries will be skipped, not auto-approved")
         client = None
@@ -169,6 +182,10 @@ class UnifiedPaperRunner:
             sub.conn = new_conn
             if hasattr(sub, "feed") and getattr(sub.feed, "conn", None) is not None:
                 sub.feed.conn = new_conn
+            for _, acct_bots in getattr(sub, "assignments", []):
+                for b in acct_bots:
+                    if hasattr(b, "client") and getattr(b.client, "conn", None) is not None:
+                        b.client.conn = new_conn
     def cycle(self):
         import alerts as al
         import ledger_chain as lc
