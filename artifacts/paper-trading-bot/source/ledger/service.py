@@ -147,13 +147,34 @@ class UnifiedPaperRunner:
         import circuit_breaker as cb
         return cb._latest_instruction(self.conn, None, ("pause", "resume")) == "pause"
 
+    def _safe_paused(self):
+        try:
+            if hasattr(self, "_ensure_conn"):
+                self._ensure_conn()
+            return self.paused()
+        except Exception:
+            try:
+                new_conn = sp.init_db(DB)
+                self.conn = new_conn
+                for sub in self.runners.values():
+                    sub.conn = new_conn
+                    if hasattr(sub, "feed") and getattr(sub.feed, "conn", None) is not None:
+                        sub.feed.conn = new_conn
+                    for _, acct_bots in getattr(sub, "assignments", []):
+                        for b in acct_bots:
+                            if hasattr(b, "client") and getattr(b.client, "conn", None) is not None:
+                                b.client.conn = new_conn
+                return self.paused()
+            except Exception:
+                return True
+
     def write_heartbeat(self):
         import json
         import ledger_chain as lc
         data = dict(
             ts=lc.utc_now(),
             cycles=self.cycles,
-            paused=self.paused(),
+            paused=self._safe_paused(),
             last_error=self.last_error,
             runners=list(self.runners.keys()),
         )
@@ -244,7 +265,11 @@ class UnifiedPaperRunner:
         signal.signal(signal.SIGINT, lambda *a: setattr(self, "_stop", True))
         self.startup()
         while not self._stop:
-            self.cycle()
+            try:
+                self.cycle()
+            except Exception as exc:
+                self.last_error = f"cycle_unhandled: {exc!r}"
+                print(f"[paper-runner] recovered from cycle error: {exc!r}", file=sys.stderr, flush=True)
             for _ in range(max(1, int(float(interval_seconds) * 10))):
                 if self._stop:
                     break
