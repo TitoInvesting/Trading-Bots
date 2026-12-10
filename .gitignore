@@ -58,3 +58,4 @@ Thumbs.db
 # Paper-trading runtime data
 /artifacts/paper-trading-bot/source/ledger/data/
 /artifacts/paper-trading-bot/source/ledger/backups/
+ledger.db
