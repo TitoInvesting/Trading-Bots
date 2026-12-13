@@ -33,7 +33,7 @@ def trading_days(trips):
 
 
 def attempt(days, rng, *, target_cents, mll_cents, dll_cents=None, lock_cents=10_000, min_days=0, max_days=None,
-            consistency_pct=None, block=5, hard_cap_days=400, off=()):
+            consistency_pct=None, drawdown_type="intraday", block=5, hard_cap_days=400, off=()):
     """One fake evaluation. Returns ('pass'|'daily_loss'|'drawdown'|'time_limit'|'consistency'|'unfinished', trading_days_used).
     `off` lists rules to ignore (used to see which rule costs the most)."""
     bal, hw, floor_locked = 0, 0, False
@@ -49,19 +49,25 @@ def attempt(days, rng, *, target_cents, mll_cents, dll_cents=None, lock_cents=10
         pos += 1
         n += 1
         day_pnl = 0
+        floor = lock_cents if floor_locked else (hw - mll_cents)
         for p in trades:
             bal += p
             day_pnl += p
-            hw = max(hw, bal)
-            floor = hw - mll_cents
-            if floor >= lock_cents:
-                floor_locked = True
-            if floor_locked:
-                floor = lock_cents
+            if drawdown_type != "eod":
+                hw = max(hw, bal)
+                floor = hw - mll_cents
+                if floor >= lock_cents:
+                    floor_locked = True
+                if floor_locked:
+                    floor = lock_cents
             if dll_cents is not None and "daily_loss" not in off and day_pnl <= -dll_cents:
                 return "daily_loss", n
             if "drawdown" not in off and bal <= floor:
                 return "drawdown", n
+        if drawdown_type == "eod":
+            hw = max(hw, bal)
+            if hw - mll_cents >= lock_cents:
+                floor_locked = True
         day_totals.append(day_pnl)
         if bal >= target_cents and n >= min_days:
             if consistency_pct and "consistency" not in off:
@@ -75,12 +81,13 @@ def attempt(days, rng, *, target_cents, mll_cents, dll_cents=None, lock_cents=10
 
 
 def simulate(trips, *, target_cents, mll_cents, dll_cents=None, lock_cents=10_000, min_days=0, max_days=None,
-             consistency_pct=None, attempts=1000, seed=1, block=5, fee_cents=None):
+             consistency_pct=None, drawdown_type="intraday", attempts=1000, seed=1, block=5, fee_cents=None):
     days = trading_days(trips)
     if len(days) < MIN_DAYS:
         raise ValueError(f"only {len(days)} trading days of history; need at least {MIN_DAYS} for a meaningful answer")
     kw = dict(target_cents=target_cents, mll_cents=mll_cents, dll_cents=dll_cents, lock_cents=lock_cents,
-              min_days=min_days, max_days=max_days, consistency_pct=consistency_pct, block=block)
+              min_days=min_days, max_days=max_days, consistency_pct=consistency_pct,
+              drawdown_type=drawdown_type, block=block)
 
     def run(off=()):
         rng = random.Random(seed)
@@ -106,6 +113,20 @@ def simulate(trips, *, target_cents, mll_cents, dll_cents=None, lock_cents=10_00
     if fee_cents is not None:
         result["fee_cents"] = fee_cents
         result["expected_cost_per_pass_cents"] = int(round(fee_cents / pass_rate)) if pass_rate > 0 else None
+    pos_pnl = sum(t["pnl_cents"] for t in trips if t.get("pnl_cents", 0) > 0)
+    micro_pnl = 0
+    for t in trips:
+        if t.get("open_ts") and t.get("close_ts") and t.get("pnl_cents", 0) > 0:
+            try:
+                t0 = datetime.strptime(t["open_ts"], "%Y-%m-%dT%H:%M:%SZ")
+                t1 = datetime.strptime(t["close_ts"], "%Y-%m-%dT%H:%M:%SZ")
+                if (t1 - t0).total_seconds() <= 5.0:
+                    micro_pnl += t["pnl_cents"]
+            except Exception:
+                pass
+    share = (micro_pnl / pos_pnl) if pos_pnl > 0 else 0.0
+    result["microscalp_profit_share"] = share
+    result["microscalp_warning"] = share > 0.5
     return result
 
 
