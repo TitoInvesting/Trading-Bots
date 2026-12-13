@@ -78,7 +78,7 @@ class GeminiClient:
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
             raise ValueError("max_tokens must be a positive integer")
         payload = dict(contents=[dict(role="user", parts=[dict(text=prompt)])],
-                       generationConfig=dict(maxOutputTokens=max(int(max_tokens), 2048), responseMimeType="application/json"))
+                       generationConfig=dict(maxOutputTokens=max(int(max_tokens), 2048), responseMimeType="application/json", thinkingConfig=dict(thinkingLevel="low")))
         req = urllib.request.Request(
             f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
             data=json.dumps(payload).encode("utf-8"),
