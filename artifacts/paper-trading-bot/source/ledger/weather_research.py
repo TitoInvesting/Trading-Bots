@@ -682,20 +682,31 @@ def run_weather_cycle(conn, *, target_date=None, now=None, nws_fetcher=None, om_
                     f"(NWS={nws_f}, GFS={gfs_f}, ECMWF={ecmwf_f}) | "
                     f"After-fee edge={best['edge']:+.1%} | {met_note}"
                 )
-                pid = predictions.log_prediction(
-                    conn, event_id=event_id, student=student, platform=platform,
-                    market_type=market_type, outcome_label=best["label"], prob=best["prob"],
-                    market_ask=best["ask"], fee_est=total_fee, action="bet",
-                    stake_cents=default_stake_cents, max_event_stake_cents=max_event_stake_cents,
-                    reasoning=reasoning, now=now_iso,
-                )
-                summary = dict(
-                    base_summary,
-                    action="bet",
-                    stake_cents=default_stake_cents,
-                    reason=reasoning,
-                    prediction_id=pid,
-                )
+                try:
+                    pid = predictions.log_prediction(
+                        conn, event_id=event_id, student=student, platform=platform,
+                        market_type=market_type, outcome_label=best["label"], prob=best["prob"],
+                        market_ask=best["ask"], fee_est=total_fee, action="bet",
+                        stake_cents=default_stake_cents, max_event_stake_cents=max_event_stake_cents,
+                        reasoning=reasoning, now=now_iso,
+                    )
+                    summary = dict(
+                        base_summary,
+                        action="bet",
+                        stake_cents=default_stake_cents,
+                        reason=reasoning,
+                        prediction_id=pid,
+                    )
+                except ValueError as exc:
+                    if "cross-platform cap" not in str(exc):
+                        raise
+                    summary = dict(
+                        base_summary,
+                        action="bet",
+                        stake_cents=0,
+                        reason=f"event stake cap reached (advisory refreshed) | {reasoning}",
+                        prediction_id=None,
+                    )
                 _log_research_summary(conn, summary, now_iso)
                 results.append(summary)
             else:
