@@ -83,12 +83,12 @@ Added 2026-11-19. Fill in the blanks before you start in the first week of 2027.
 
 | Item | Your answer | Notes |
 | --- | --- | --- |
-| Total you can lose without it hurting | \[FILL IN\] | Evaluation fees, resets, data, tools and API costs. Only money you could lose entirely. Note, not an answer: a rough example is $700 to $1,200 over 6 months for one account with 3 evaluation attempts. Prices are unverified. |
-| Monthly running costs | \[FILL IN\] | Hosting, data feed, model API. Note, not an answer: a rough example is $48 to $128 a month during paper trading (Replit, server, data, model use). Prices are unverified. |
-| Evaluation attempts allowed | \[FILL IN\] | Each failed attempt is a cost, not a setback to chase. Note, not an answer: Lucid 50K Daily is listed at about $136 per attempt (check Lucid's own page). Reset and funded-account fees not found. Many people need several attempts. |
-| Paper phase end date | \[FILL IN\] | Not before each strategy has 30+ logged trades. |
-| Hard stop date | \[FILL IN\] | If no strategy has passed the scorecard test by then, stop paying for evaluations and review. |
-| Success test | \[FILL IN\] | For example: payouts minus all costs above zero after a set number of months. |
+| Total you can lose without it hurting | $550 | Evaluation fees, resets, data, tools and API costs. Only money you could lose entirely. Note, not an answer: a rough example is $700 to $1,200 over 6 months for one account with 3 evaluation attempts. Prices are unverified. |
+| Monthly running costs | $30 / mo max | Hosting, data feed, model API. Note, not an answer: a rough example is $48 to $128 a month during paper trading (Replit, server, data, model use). Prices are unverified. |
+| Evaluation attempts allowed | 3 attempts | Each failed attempt is a cost, not a setback to chase. Note, not an answer: Lucid 50K Daily is listed at about $136 per attempt (check Lucid's own page). Reset and funded-account fees not found. Many people need several attempts. |
+| Paper phase end date | March 31, 2027 | Not before each strategy has 30+ logged trades. |
+| Hard stop date | June 30, 2027 | If no strategy has passed the scorecard test by then, stop paying for evaluations and review. |
+| Success test | Net positive after all costs by September 30, 2027 | For example: payouts minus all costs above zero after a set number of months. |
 
 - **Spending rule:** once the total budget is spent, no new evaluation fees.
 - **Stop rule:** if the hard stop date passes with no proven strategy, pause new evaluations and review the whole plan.
