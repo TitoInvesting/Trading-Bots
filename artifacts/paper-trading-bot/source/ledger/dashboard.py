@@ -16,6 +16,30 @@ def _in_bet_window(when_str, target_date):
     except Exception:
         return False
 
+
+def _bet_window_state(when_str, target_date):
+    try:
+        import datetime as _dt, re as _re
+        from zoneinfo import ZoneInfo as _ZI
+        m = _re.search(r"(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})", str(when_str or ""))
+        if not m or not target_date:
+            return "before"
+        sh, sm, eh, em = map(int, m.groups())
+        bet_day = _dt.date.fromisoformat(str(target_date)[:10]) - _dt.timedelta(days=1)
+        tz = _ZI("America/Los_Angeles")
+        start = _dt.datetime(bet_day.year, bet_day.month, bet_day.day, sh, sm, tzinfo=tz)
+        end = _dt.datetime(bet_day.year, bet_day.month, bet_day.day, eh, em, tzinfo=tz)
+        if end < start:
+            end += _dt.timedelta(days=1)
+        now = _dt.datetime.now(tz)
+        if now < start:
+            return "before"
+        if now <= end:
+            return "open"
+        return "after"
+    except Exception:
+        return "before"
+
 """Dashboard (2026-11-16): a small Flask app. It READS the ledger and writes only Tito's instructions:
 pause / resume (system or account) and research-note verdicts. There is no button for live go-ahead on purpose.
 
@@ -447,6 +471,7 @@ def create_app(db_path, notes_dir, heartbeat_path, token=None, secret=None, back
     app.jinja_env.filters["la12"] = _to_la_12h
     app.jinja_env.filters["when_pst"] = _when_to_bet_pst
     app.jinja_env.filters['in_bet_window'] = _in_bet_window
+    app.jinja_env.filters['bet_window_state'] = _bet_window_state
     app.jinja_env.filters["usd"] = lambda c: ("-" if c < 0 else "+" if c > 0 else "") + "$" + format(abs(c) / 100, ",.2f")
 
     def db():

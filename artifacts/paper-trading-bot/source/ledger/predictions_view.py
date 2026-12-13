@@ -52,7 +52,7 @@ summary{display:flex;align-items:center}
   <div class="card-head">
     <h3>{{ w.city_name }} <small>({{ w.station_id }})</small></h3>
     <div class="badges">
-      {% if w.when_to_bet|in_bet_window(w.target_date) %}<span class="badge b-{{ 'bet' if w.action == 'bet' else 'pass' }}">{{ w.action|upper }}</span>{% endif %}
+      {% set _ws = w.when_to_bet|bet_window_state(w.target_date) %}{% if _ws == 'open' %}<span class="badge b-{{ 'bet' if w.action == 'bet' else 'pass' }}">{{ w.action|upper }}</span>{% elif _ws == 'after' %}<span class="badge b-missing" title="Betting window passed">{{ w.action|upper }}</span>{% endif %}
       {% if w.rule_status == 'ok' %}<span class="badge b-ok">Rules OK</span>
       {% elif w.rule_status == 'stale' %}<span class="badge b-stale">Rules STALE</span>
       {% else %}<span class="badge b-missing">Rules MISSING</span>{% endif %}
