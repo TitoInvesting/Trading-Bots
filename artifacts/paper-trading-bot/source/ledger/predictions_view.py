@@ -52,7 +52,7 @@ summary{display:flex;align-items:center}
   <div class="card-head">
     <h3>{{ w.city_name }} <small>({{ w.station_id }})</small></h3>
     <div class="badges">
-      <span class="badge b-{{ 'bet' if w.action == 'bet' else 'pass' }}">{{ w.action|upper }}</span>
+      {% if w.when_to_bet|in_bet_window(w.target_date) %}<span class="badge b-{{ 'bet' if w.action == 'bet' else 'pass' }}">{{ w.action|upper }}</span>{% endif %}
       {% if w.rule_status == 'ok' %}<span class="badge b-ok">Rules OK</span>
       {% elif w.rule_status == 'stale' %}<span class="badge b-stale">Rules STALE</span>
       {% else %}<span class="badge b-missing">Rules MISSING</span>{% endif %}
@@ -60,7 +60,7 @@ summary{display:flex;align-items:center}
   </div>
   <div class="kv">
     <div><span>Target Date</span><strong>{{ w.target_date }}</strong></div>
-    <div><span>{{ 'Daily High' if w.metric == 'high' else 'Daily Low' }}</span><strong>{% if w.mean_f is not none %}{{ '%.1f'|format(w.mean_f) }}°F{% else %}<em class="na">n/a</em>{% endif %}{% if w.outcome_label and w.outcome_label != 'unscored' %} · {{ w.outcome_label }}{% endif %}</strong></div>
+    <div><span>What to Bet</span><strong>{% if w.outcome_label and w.outcome_label != 'unscored' %}{{ w.outcome_label }}{% else %}<em class="na">n/a</em>{% endif %}</strong></div>
     <div><span>Closing Time</span><strong>{% if w.close_time %}{{ w.close_time|la12 }}{% else %}<em class="na">n/a</em>{% endif %}</strong></div>
     <div><span>When to Bet</span><strong>{{ w.when_to_bet|when_pst(w.target_date) }}</strong></div>
   </div>
@@ -94,7 +94,7 @@ summary{display:flex;align-items:center}
   </div>
   <div class="kv">
     <div><span>Target Date</span><strong>{{ w.target_date }}</strong></div>
-    <div><span>{{ 'Daily High' if w.metric == 'high' else 'Daily Low' }}</span><strong>{% if w.mean_f is not none %}{{ '%.1f'|format(w.mean_f) }}°F{% else %}<em class="na">n/a</em>{% endif %}{% if w.outcome_label and w.outcome_label != 'unscored' %} · {{ w.outcome_label }}{% endif %}</strong></div>
+    <div><span>What to Bet</span><strong>{% if w.outcome_label and w.outcome_label != 'unscored' %}{{ w.outcome_label }}{% else %}<em class="na">n/a</em>{% endif %}</strong></div>
     <div><span>Closing Time</span><strong>{% if w.close_time %}{{ w.close_time|la12 }}{% else %}<em class="na">n/a</em>{% endif %}</strong></div>
     <div><span>When to Bet</span><strong>{{ w.when_to_bet|when_pst(w.target_date) }}</strong></div>
   </div>
