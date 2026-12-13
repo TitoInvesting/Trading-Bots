@@ -376,15 +376,13 @@ def _when_to_bet_pst(window_pt, target_date=None):
 
 
 def _previous_day_weather_summaries(conn, all_rows):
-    """Return latest weather_research card per (station_id, metric) from the previous day (PT)."""
-    tz = ZoneInfo("America/Los_Angeles")
-    yesterday_str = (datetime.now(tz).date() - timedelta(days=1)).isoformat()
+    """Return the previous target-date weather_research card per (station_id, metric) before the latest scan."""
     status_by_event = {(r.get("event_id"), r.get("platform")): r.get("status", "Pending") for r in all_rows}
     rows = conn.execute(
         "SELECT id, ts, detail FROM log_events WHERE actor = 'weather_research' AND kind = 'signal' ORDER BY id DESC"
     ).fetchall()
-    by_target = {}
-    by_scanned = {}
+    latest_target = {}
+    prev_by_key = {}
     for row_id, ts, detail in rows:
         if not detail:
             continue
@@ -395,24 +393,20 @@ def _previous_day_weather_summaries(conn, all_rows):
         if rec.get("record_type") != "weather_research":
             continue
         key = (rec.get("station_id"), rec.get("metric"))
-        enriched = dict(
-            rec,
-            id=row_id,
-            scanned_ts=ts,
-            status=status_by_event.get((rec.get("event_id"), rec.get("platform")), "Pending"),
-        )
-        if rec.get("target_date") == yesterday_str and key not in by_target:
-            by_target[key] = enriched
-        try:
-            s = str(ts).strip()
-            if s.endswith("Z"):
-                s = s[:-1] + "+00:00"
-            scanned_pt = datetime.fromisoformat(s).astimezone(tz).date().isoformat()
-            if scanned_pt == yesterday_str and key not in by_scanned:
-                by_scanned[key] = enriched
-        except (TypeError, ValueError):
-            pass
-    return list(by_target.values()) if by_target else list(by_scanned.values())
+        tdate = str(rec.get("target_date") or "")
+        if key not in latest_target:
+            latest_target[key] = tdate
+            continue
+        if key in prev_by_key:
+            continue
+        if tdate and latest_target[key] and tdate < latest_target[key]:
+            prev_by_key[key] = dict(
+                rec,
+                id=row_id,
+                scanned_ts=ts,
+                status=status_by_event.get((rec.get("event_id"), rec.get("platform")), "Pending"),
+            )
+    return list(prev_by_key.values())
 
 
 def _last_backup(folder):
